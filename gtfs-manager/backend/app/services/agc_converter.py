@@ -943,48 +943,10 @@ class AgcToGtfsConverter:
         return len(rows)
 
     def _generate_stop_times(self, cursor, output_dir: Path, valid_from: date, valid_to: date) -> int:
-        """Generuje stop_times.txt - tylko dla aktywnych rozkładów (zoptymalizowane z prefetch)"""
+        """Generuje stop_times.txt - tylko dla aktywnych rozkładów (zoptymalizowane)"""
 
-        # OPTYMALIZACJA: Prefetch wszystkich danych zamiast zapytań w pętli
-        self._update_progress("Prefetch danych tras...", 62, "prefetch_routes")
-
-        # 1. Pobierz wszystkie trasy (przystanki wariantów)
-        cursor.execute("""
-            SELECT iwariant, nr, islupek, odleglosc
-            FROM ttrasy
-            ORDER BY iwariant, nr
-        """)
-        all_routes = {}
-        for row in cursor.fetchall():
-            variant_id = row['iwariant']
-            if variant_id not in all_routes:
-                all_routes[variant_id] = []
-            all_routes[variant_id].append(row)
-
-        self._update_progress(f"Załadowano trasy dla {len(all_routes)} wariantów", 65, "prefetch_times")
-
-        # 2. Pobierz wszystkie czasy jazdy
-        cursor.execute("""
-            SELECT iczastrasy, nr, czas_sek, czaspostoj_sek
-            FROM tczasyjazdy
-            ORDER BY iczastrasy, nr
-        """)
-        all_times = {}
-        for row in cursor.fetchall():
-            times_id = row['iczastrasy']
-            if times_id not in all_times:
-                all_times[times_id] = []
-            all_times[times_id].append(row)
-
-        self._update_progress(f"Załadowano czasy dla {len(all_times)} tras czasowych", 68, "prefetch_stops")
-
-        # 3. Pobierz informacje o przystankach (niepasazer)
-        cursor.execute("SELECT id, niepasazer FROM tslupki")
-        stop_info = {row['id']: row['niepasazer'] for row in cursor.fetchall()}
-
-        self._update_progress("Pobieranie kursów...", 70, "fetch_trips")
-
-        # 4. Pobierz kursy
+        # 1. Najpierw pobierz kursy - żeby wiedzieć które warianty i czasy są potrzebne
+        self._update_progress("Pobieranie kursów...", 62, "fetch_trips")
         cursor.execute("""
             SELECT
                 k.id as trip_id,
@@ -1001,9 +963,77 @@ class AgcToGtfsConverter:
         """, (valid_to, valid_from))
 
         trips = cursor.fetchall()
+        total_trips = len(trips)
+        self._update_progress(f"Pobrano {total_trips} kursów", 64, "analyze")
+
+        # 2. Wyciągnij unikalne iwariant i iczastrasy
+        needed_variants = set()
+        needed_times = set()
+        for trip in trips:
+            needed_variants.add(trip['iwariant'])
+            needed_times.add(trip['iczastrasy'])
+
+        self._update_progress(f"Potrzeba {len(needed_variants)} wariantów i {len(needed_times)} czasów", 65, "prefetch_routes")
+
+        # 3. Pobierz TYLKO potrzebne trasy (batch po 1000)
+        all_routes = {}
+        variant_list = list(needed_variants)
+        batch_size = 1000
+
+        for i in range(0, len(variant_list), batch_size):
+            batch = variant_list[i:i+batch_size]
+            placeholders = ','.join(['%s'] * len(batch))
+            cursor.execute(f"""
+                SELECT iwariant, nr, islupek, odleglosc
+                FROM ttrasy
+                WHERE iwariant IN ({placeholders})
+                ORDER BY iwariant, nr
+            """, tuple(batch))
+
+            for row in cursor.fetchall():
+                variant_id = row['iwariant']
+                if variant_id not in all_routes:
+                    all_routes[variant_id] = []
+                all_routes[variant_id].append(row)
+
+            if i % 5000 == 0:
+                pct = 65 + int((i / len(variant_list)) * 3)
+                self._update_progress(f"Ładowanie tras: {i}/{len(variant_list)}", pct)
+
+        self._update_progress(f"Załadowano trasy dla {len(all_routes)} wariantów", 68, "prefetch_times")
+
+        # 4. Pobierz TYLKO potrzebne czasy jazdy (batch po 1000)
+        all_times = {}
+        times_list = list(needed_times)
+
+        for i in range(0, len(times_list), batch_size):
+            batch = times_list[i:i+batch_size]
+            placeholders = ','.join(['%s'] * len(batch))
+            cursor.execute(f"""
+                SELECT iczastrasy, nr, czas_sek, czaspostoj_sek
+                FROM tczasyjazdy
+                WHERE iczastrasy IN ({placeholders})
+                ORDER BY iczastrasy, nr
+            """, tuple(batch))
+
+            for row in cursor.fetchall():
+                times_id = row['iczastrasy']
+                if times_id not in all_times:
+                    all_times[times_id] = []
+                all_times[times_id].append(row)
+
+            if i % 5000 == 0:
+                pct = 68 + int((i / len(times_list)) * 2)
+                self._update_progress(f"Ładowanie czasów: {i}/{len(times_list)}", pct)
+
+        self._update_progress(f"Załadowano czasy dla {len(all_times)} tras czasowych", 70, "prefetch_stops")
+
+        # 5. Pobierz informacje o przystankach (niepasazer)
+        cursor.execute("SELECT id, niepasazer FROM tslupki")
+        stop_info = {row['id']: row['niepasazer'] for row in cursor.fetchall()}
+
         filepath = output_dir / "stop_times.txt"
         count = 0
-        total_trips = len(trips)
         debug_logged = False
 
         self._update_progress(f"Generowanie stop_times dla {total_trips} kursów...", 72, "generate")
