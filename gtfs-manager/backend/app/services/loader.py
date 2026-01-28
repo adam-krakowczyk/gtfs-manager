@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import Optional, Callable
 from sqlalchemy.orm import Session
 from sqlalchemy import text
+import psycopg2
+from psycopg2 import sql as psql
 
 from ..models import Stop, Route, Calendar, Trip, StopTime, FeedInfo, Shape, Dataset
 from ..database import engine, Base
@@ -333,106 +335,175 @@ class GtfsLoader:
         return count
 
     def _load_trips(self, zf: zipfile.ZipFile, total_count: int = 0) -> int:
-        """Ładuje podróże"""
-        count = 0
-        batch_size = 10000
-        with zf.open('trips.txt') as f:
-            reader = csv.DictReader(line.decode('utf-8-sig') for line in f)
-            batch = []
+        """Ładuje podróże z użyciem PostgreSQL COPY"""
+        raw_conn = engine.raw_connection()
+        try:
+            cursor = raw_conn.cursor()
+            count = 0
+            batch_size = 50000
 
-            for row in reader:
-                batch.append({
-                    'dataset_id': self.dataset_id,
-                    'route_id': row.get('route_id', ''),
-                    'service_id': row.get('service_id', ''),
-                    'trip_id': row.get('trip_id', ''),
-                    'trip_headsign': row.get('trip_headsign', ''),
-                    'trip_short_name': row.get('trip_short_name', ''),
-                    'direction_id': int(row.get('direction_id', 0) or 0),
-                    'shape_id': row.get('shape_id', '')
-                })
-                count += 1
+            with zf.open('trips.txt') as f:
+                reader = csv.DictReader(line.decode('utf-8-sig') for line in f)
 
-                if len(batch) >= batch_size:
-                    self.db.execute(Trip.__table__.insert(), batch)
-                    self.db.commit()
-                    batch = []
-                    if total_count > 0:
-                        progress = 12 + int((count / total_count) * 8)  # 12-20%
-                        self._report_progress(progress, 100, f"Ładowanie podróży: {count:,}/{total_count:,}")
+                buffer = io.StringIO()
+                batch_count = 0
 
-            if batch:
-                self.db.execute(Trip.__table__.insert(), batch)
-                self.db.commit()
+                for row in reader:
+                    # Escapuj tabulatory i newline w headsign
+                    headsign = (row.get('trip_headsign', '') or '').replace('\t', ' ').replace('\n', ' ')
+                    short_name = (row.get('trip_short_name', '') or '').replace('\t', ' ').replace('\n', ' ')
+
+                    line = f"{self.dataset_id}\t{row.get('route_id', '')}\t{row.get('service_id', '')}\t{row.get('trip_id', '')}\t{headsign}\t{short_name}\t{int(row.get('direction_id', 0) or 0)}\t{row.get('shape_id', '')}\n"
+                    buffer.write(line)
+                    count += 1
+                    batch_count += 1
+
+                    if batch_count >= batch_size:
+                        buffer.seek(0)
+                        cursor.copy_from(
+                            buffer,
+                            'trips',
+                            columns=('dataset_id', 'route_id', 'service_id', 'trip_id', 'trip_headsign', 'trip_short_name', 'direction_id', 'shape_id'),
+                            sep='\t'
+                        )
+                        raw_conn.commit()
+
+                        buffer = io.StringIO()
+                        batch_count = 0
+
+                        if total_count > 0:
+                            progress = 12 + int((count / total_count) * 8)
+                            self._report_progress(progress, 100, f"Ładowanie podróży: {count:,}/{total_count:,}")
+
+                if batch_count > 0:
+                    buffer.seek(0)
+                    cursor.copy_from(
+                        buffer,
+                        'trips',
+                        columns=('dataset_id', 'route_id', 'service_id', 'trip_id', 'trip_headsign', 'trip_short_name', 'direction_id', 'shape_id'),
+                        sep='\t'
+                    )
+                    raw_conn.commit()
+
+            cursor.close()
+        finally:
+            raw_conn.close()
 
         return count
 
     def _load_stop_times_fast(self, zf: zipfile.ZipFile, total_count: int = 0) -> int:
-        """Ładuje czasy odjazdów z użyciem dużych batchów i progress tracking"""
-        count = 0
-        batch_size = 50000  # Większy batch dla wydajności
-        with zf.open('stop_times.txt') as f:
-            reader = csv.DictReader(line.decode('utf-8-sig') for line in f)
-            batch = []
+        """Ładuje czasy odjazdów z użyciem PostgreSQL COPY (10-50x szybsze niż INSERT)"""
+        # Użyj surowego połączenia psycopg2 dla COPY
+        raw_conn = engine.raw_connection()
+        try:
+            cursor = raw_conn.cursor()
+            count = 0
+            batch_size = 100000  # Większy batch dla COPY
 
-            for row in reader:
-                batch.append({
-                    'dataset_id': self.dataset_id,
-                    'trip_id': row.get('trip_id', ''),
-                    'arrival_time': row.get('arrival_time', ''),
-                    'departure_time': row.get('departure_time', ''),
-                    'stop_id': row.get('stop_id', ''),
-                    'stop_sequence': int(row.get('stop_sequence', 0) or 0),
-                    'pickup_type': int(row.get('pickup_type', 0) or 0),
-                    'drop_off_type': int(row.get('drop_off_type', 0) or 0)
-                })
-                count += 1
+            with zf.open('stop_times.txt') as f:
+                reader = csv.DictReader(line.decode('utf-8-sig') for line in f)
 
-                if len(batch) >= batch_size:
-                    self.db.execute(StopTime.__table__.insert(), batch)
-                    self.db.commit()
-                    batch = []
-                    if total_count > 0:
-                        # Progress 20-85%
-                        progress = 20 + int((count / total_count) * 65)
-                        self._report_progress(progress, 100, f"Ładowanie czasów odjazdów: {count:,}/{total_count:,}")
+                # Bufor dla COPY
+                buffer = io.StringIO()
+                batch_count = 0
 
-            if batch:
-                self.db.execute(StopTime.__table__.insert(), batch)
-                self.db.commit()
+                for row in reader:
+                    # Format CSV dla COPY: dataset_id,trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
+                    line = f"{self.dataset_id}\t{row.get('trip_id', '')}\t{row.get('arrival_time', '')}\t{row.get('departure_time', '')}\t{row.get('stop_id', '')}\t{int(row.get('stop_sequence', 0) or 0)}\t{int(row.get('pickup_type', 0) or 0)}\t{int(row.get('drop_off_type', 0) or 0)}\n"
+                    buffer.write(line)
+                    count += 1
+                    batch_count += 1
+
+                    if batch_count >= batch_size:
+                        # Wykonaj COPY
+                        buffer.seek(0)
+                        cursor.copy_from(
+                            buffer,
+                            'stop_times',
+                            columns=('dataset_id', 'trip_id', 'arrival_time', 'departure_time', 'stop_id', 'stop_sequence', 'pickup_type', 'drop_off_type'),
+                            sep='\t'
+                        )
+                        raw_conn.commit()
+
+                        # Reset bufora
+                        buffer = io.StringIO()
+                        batch_count = 0
+
+                        if total_count > 0:
+                            progress = 20 + int((count / total_count) * 65)
+                            self._report_progress(progress, 100, f"Ładowanie czasów odjazdów: {count:,}/{total_count:,}")
+
+                # Ostatni batch
+                if batch_count > 0:
+                    buffer.seek(0)
+                    cursor.copy_from(
+                        buffer,
+                        'stop_times',
+                        columns=('dataset_id', 'trip_id', 'arrival_time', 'departure_time', 'stop_id', 'stop_sequence', 'pickup_type', 'drop_off_type'),
+                        sep='\t'
+                    )
+                    raw_conn.commit()
+
+            cursor.close()
+        finally:
+            raw_conn.close()
 
         return count
 
     def _load_shapes_fast(self, zf: zipfile.ZipFile, total_count: int = 0) -> int:
-        """Ładuje kształty tras z progress tracking"""
-        count = 0
-        batch_size = 50000
-        with zf.open('shapes.txt') as f:
-            reader = csv.DictReader(line.decode('utf-8-sig') for line in f)
-            batch = []
+        """Ładuje kształty tras z użyciem PostgreSQL COPY"""
+        raw_conn = engine.raw_connection()
+        try:
+            cursor = raw_conn.cursor()
+            count = 0
+            batch_size = 100000
 
-            for row in reader:
-                batch.append({
-                    'dataset_id': self.dataset_id,
-                    'shape_id': row.get('shape_id', ''),
-                    'shape_pt_lat': float(row.get('shape_pt_lat', 0) or 0),
-                    'shape_pt_lon': float(row.get('shape_pt_lon', 0) or 0),
-                    'shape_pt_sequence': int(row.get('shape_pt_sequence', 0) or 0)
-                })
-                count += 1
+            with zf.open('shapes.txt') as f:
+                reader = csv.DictReader(line.decode('utf-8-sig') for line in f)
 
-                if len(batch) >= batch_size:
-                    self.db.execute(Shape.__table__.insert(), batch)
-                    self.db.commit()
-                    batch = []
-                    if total_count > 0:
-                        # Progress 85-95%
-                        progress = 85 + int((count / total_count) * 10)
-                        self._report_progress(progress, 100, f"Ładowanie kształtów: {count:,}/{total_count:,}")
+                buffer = io.StringIO()
+                batch_count = 0
 
-            if batch:
-                self.db.execute(Shape.__table__.insert(), batch)
-                self.db.commit()
+                for row in reader:
+                    lat = float(row.get('shape_pt_lat', 0) or 0)
+                    lon = float(row.get('shape_pt_lon', 0) or 0)
+                    seq = int(row.get('shape_pt_sequence', 0) or 0)
+
+                    line = f"{self.dataset_id}\t{row.get('shape_id', '')}\t{lat}\t{lon}\t{seq}\n"
+                    buffer.write(line)
+                    count += 1
+                    batch_count += 1
+
+                    if batch_count >= batch_size:
+                        buffer.seek(0)
+                        cursor.copy_from(
+                            buffer,
+                            'shapes',
+                            columns=('dataset_id', 'shape_id', 'shape_pt_lat', 'shape_pt_lon', 'shape_pt_sequence'),
+                            sep='\t'
+                        )
+                        raw_conn.commit()
+
+                        buffer = io.StringIO()
+                        batch_count = 0
+
+                        if total_count > 0:
+                            progress = 85 + int((count / total_count) * 10)
+                            self._report_progress(progress, 100, f"Ładowanie kształtów: {count:,}/{total_count:,}")
+
+                if batch_count > 0:
+                    buffer.seek(0)
+                    cursor.copy_from(
+                        buffer,
+                        'shapes',
+                        columns=('dataset_id', 'shape_id', 'shape_pt_lat', 'shape_pt_lon', 'shape_pt_sequence'),
+                        sep='\t'
+                    )
+                    raw_conn.commit()
+
+            cursor.close()
+        finally:
+            raw_conn.close()
 
         return count
 

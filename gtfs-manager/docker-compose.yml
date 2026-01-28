@@ -1,7 +1,7 @@
 version: '3.8'
 
 services:
-  # Baza danych PostgreSQL
+  # Baza danych PostgreSQL - zoptymalizowana
   db:
     image: postgres:16-alpine
     container_name: gtfs-db
@@ -13,6 +13,33 @@ services:
       - postgres_data:/var/lib/postgresql/data
     ports:
       - "5432:5432"
+    # Optymalizacja PostgreSQL dla dużych operacji COPY/INSERT
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=512MB"
+      - "-c"
+      - "work_mem=256MB"
+      - "-c"
+      - "maintenance_work_mem=512MB"
+      - "-c"
+      - "effective_cache_size=1GB"
+      - "-c"
+      - "wal_buffers=64MB"
+      - "-c"
+      - "checkpoint_completion_target=0.9"
+      - "-c"
+      - "max_wal_size=2GB"
+      - "-c"
+      - "synchronous_commit=off"
+      - "-c"
+      - "full_page_writes=off"
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 1G
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U gtfs"]
       interval: 10s
@@ -20,7 +47,7 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # SQL Server do odczytu backupów AGC
+  # SQL Server do odczytu backupów AGC - zoptymalizowany
   mssql:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: gtfs-mssql
@@ -28,11 +55,18 @@ services:
       - ACCEPT_EULA=Y
       - MSSQL_SA_PASSWORD=GtfsPass123!
       - MSSQL_PID=Express
+      - MSSQL_MEMORY_LIMIT_MB=2048
     volumes:
       - mssql_data:/var/opt/mssql
       - gtfs_data:/app/data:ro
     ports:
       - "1433:1433"
+    deploy:
+      resources:
+        limits:
+          memory: 3G
+        reservations:
+          memory: 2G
     healthcheck:
       test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P GtfsPass123! -C -Q 'SELECT 1' || exit 1"]
       interval: 30s
@@ -43,7 +77,7 @@ services:
       - agc
     restart: unless-stopped
 
-  # Backend FastAPI
+  # Backend FastAPI - więcej zasobów
   backend:
     build:
       context: ./backend
@@ -59,12 +93,21 @@ services:
       - FTP_PASSWORD=${FTP_PASSWORD:-}
       - FTP_PATH=${FTP_PATH:-/}
       - CHECK_INTERVAL_MINUTES=${CHECK_INTERVAL_MINUTES:-60}
+      # Optymalizacja Python
+      - PYTHONUNBUFFERED=1
+      - PYTHONDONTWRITEBYTECODE=1
     volumes:
       - gtfs_data:/app/data
       - ../gtfs.ini:/app/config/gtfs.ini:ro
       - ../gtfs_config.xml:/app/config/gtfs_config.xml:ro
     ports:
       - "8000:8000"
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 512M
     depends_on:
       db:
         condition: service_healthy
