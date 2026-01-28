@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react'
-import { useQuery, useMutation } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Download, Layers, Upload, RefreshCw, Check, AlertCircle, Loader2, FileArchive, Trash2, Database, Globe, Server } from 'lucide-react'
 import { filesApi, TaskStatus, gtfsApi, DownloadFileRequest } from '../services/api'
 
 type SourceType = 'web' | 'sftp'
 
 export default function FilesPage() {
+  const queryClient = useQueryClient()
   const [selectedFiles, setSelectedFiles] = useState<string[]>([])
   const [activeTask, setActiveTask] = useState<string | null>(null)
   const [taskStatus, setTaskStatus] = useState<TaskStatus | null>(null)
@@ -53,6 +54,8 @@ export default function FilesPage() {
           refetchAvailable()
           refetchFeedInfo()
           refetchStats()
+          // Odśwież dane datasetów w całej aplikacji
+          queryClient.invalidateQueries({ queryKey: ['datasets'] })
         }
       } catch (e) {
         clearInterval(interval)

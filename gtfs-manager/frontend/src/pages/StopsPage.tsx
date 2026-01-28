@@ -140,6 +140,20 @@ export default function StopsPage() {
     return days[date.getDay()]
   }
 
+  // Stałe kolory dla typów pojazdów
+  const getRouteColor = (routeType: number, routeName?: string) => {
+    // Linie metropolitalne (M...) - pomarańczowy
+    if (routeName && routeName.toUpperCase().startsWith('M')) {
+      return '#F97316'  // Pomarańczowy
+    }
+    switch (routeType) {
+      case 0: return '#22C55E'   // Tramwaj - zielony
+      case 3: return '#0EA5E9'   // Autobus - błękitny
+      case 11: return '#374151'  // Trolejbus - ciemno szary
+      default: return '#3B82F6'  // Domyślnie niebieski
+    }
+  }
+
   // Grupuj odjazdy po linii i kierunku
   const groupedDepartures = departures?.reduce((acc, dep) => {
     const key = `${dep.route_short_name}-${dep.trip_headsign}`
@@ -148,13 +162,13 @@ export default function StopsPage() {
         route_short_name: dep.route_short_name,
         route_long_name: dep.route_long_name,
         trip_headsign: dep.trip_headsign,
-        route_color: dep.route_color,
+        route_type: dep.route_type,
         times: []
       }
     }
     acc[key].times.push(dep.departure_time)
     return acc
-  }, {} as Record<string, { route_short_name: string; route_long_name: string; trip_headsign: string; route_color?: string; times: string[] }>)
+  }, {} as Record<string, { route_short_name: string; route_long_name: string; trip_headsign: string; route_type: number; times: string[] }>)
 
   // Default center for GZM region (Katowice)
   const defaultCenter: [number, number] = [50.2649, 19.0238]
@@ -446,7 +460,7 @@ export default function StopsPage() {
                       <div className="flex items-center gap-3 p-3 bg-gray-50 border-b">
                         <span
                           className="w-12 h-8 flex items-center justify-center rounded text-white text-sm font-bold"
-                          style={{ backgroundColor: group.route_color ? `#${group.route_color}` : '#3B82F6' }}
+                          style={{ backgroundColor: getRouteColor(group.route_type, group.route_short_name) }}
                         >
                           {group.route_short_name}
                         </span>
@@ -788,7 +802,7 @@ export default function StopsPage() {
                       <div className="flex items-center gap-3 p-3 bg-gray-50 border-b">
                         <span
                           className="w-12 h-8 flex items-center justify-center rounded text-white text-sm font-bold"
-                          style={{ backgroundColor: group.route_color ? `#${group.route_color}` : '#3B82F6' }}
+                          style={{ backgroundColor: getRouteColor(group.route_type, group.route_short_name) }}
                         >
                           {group.route_short_name}
                         </span>

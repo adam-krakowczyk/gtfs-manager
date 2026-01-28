@@ -813,26 +813,54 @@ class AgcToGtfsConverter:
         return len(rows)
 
     def _map_day_type_to_weekdays(self, type_name: str) -> tuple:
-        """Mapuje nazwę typu dnia na dni tygodnia (mon, tue, wed, thu, fri, sat, sun)"""
+        """Mapuje nazwę typu dnia na dni tygodnia (mon, tue, wed, thu, fri, sat, sun)
+
+        Skróty AGC:
+        - Rs, Rns, Rwa, $$R = roboczy (Pn-Pt)
+        - Snw, Swa, $$S = sobota
+        - H, Hwa, bH, bHw = święto (jak niedziela)
+        - Now, Wig, Syl = specjalne dni (jak święto)
+        - $$N = niedziela
+        - WN1, WN2, BN1, BN2 = specjalne warianty nocne
+        - Cme, ZMC = specjalne (mapuj na roboczy)
+        """
+        name_upper = type_name.strip().upper()
         name_lower = type_name.lower()
 
-        # Dzień powszedni / roboczy
+        # Skróty AGC - roboczy (R*)
+        if name_upper.startswith('R') or name_upper == '$$R':
+            return (1, 1, 1, 1, 1, 0, 0)
+
+        # Skróty AGC - sobota (S* ale nie Syl)
+        if (name_upper.startswith('S') and name_upper != 'SYL') or name_upper == '$$S':
+            return (0, 0, 0, 0, 0, 1, 0)
+
+        # Skróty AGC - święto/niedziela
+        # H*, bH* = niedziele/święta
+        # WN1, WN2 = Wielkanoc (niedziela, poniedziałek)
+        # BN1, BN2 = Boże Narodzenie (25, 26 grudnia)
+        # Now, Wig, Syl, Cme = specjalne święta
+        if (name_upper.startswith('H') or name_upper.startswith('BH') or
+            name_upper in ('NOW', 'WIG', 'SYL', 'CME', '$$N', 'WN1', 'WN2', 'BN1', 'BN2')):
+            return (0, 0, 0, 0, 0, 0, 1)
+
+        # Pełne nazwy - dzień powszedni / roboczy
         if any(x in name_lower for x in ['powszedni', 'roboczy', 'pracujący', 'pn-pt', 'pon-pt']):
             return (1, 1, 1, 1, 1, 0, 0)
 
-        # Sobota
+        # Pełne nazwy - Sobota
         if 'sobota' in name_lower or 'soboty' in name_lower:
             return (0, 0, 0, 0, 0, 1, 0)
 
-        # Niedziela lub święto
+        # Pełne nazwy - Niedziela lub święto
         if any(x in name_lower for x in ['niedziela', 'niedziel', 'święto', 'świąt', 'święteczny']):
             return (0, 0, 0, 0, 0, 0, 1)
 
-        # Weekendy (sobota + niedziela)
+        # Pełne nazwy - Weekendy (sobota + niedziela)
         if 'weekend' in name_lower:
             return (0, 0, 0, 0, 0, 1, 1)
 
-        # Codziennie
+        # Pełne nazwy - Codziennie
         if any(x in name_lower for x in ['codziennie', 'wszystkie', 'każdy']):
             return (1, 1, 1, 1, 1, 1, 1)
 
@@ -842,76 +870,302 @@ class AgcToGtfsConverter:
         return (1, 1, 1, 1, 1, 0, 0)
 
     def _generate_calendar(self, cursor, output_dir: Path, valid_from: date, valid_to: date) -> int:
-        """Generuje calendar.txt i calendar_dates.txt"""
-        # Pobierz typy dni
-        cursor.execute("SELECT id, nazwa FROM ttypydni")
-        day_types = {row['id']: row['nazwa'] for row in cursor.fetchall()}
+        """Generuje calendar.txt (jak w oficjalnym GTFS - bez calendar_dates.txt)
+
+        Podejście: Grupujemy typy dni AGC według mapowania na dni tygodnia,
+        tworzymy jeden service_id dla każdej unikalnej kombinacji dni.
+        """
+        # Pobierz typy dni które FAKTYCZNIE występują w kalendarzuAGC w zadanym zakresie
+        cursor.execute("""
+            SELECT DISTINCT t.id, t.nazwa
+            FROM tkalendarz k
+            JOIN ttypydni t ON k.itypdnia = t.id
+            WHERE k.dzien BETWEEN %s AND %s
+            ORDER BY t.id
+        """, (valid_from, valid_to))
+
+        active_day_types = {row['id']: row['nazwa'] for row in cursor.fetchall()}
 
         if self.logger:
-            self.logger.log(f"Znaleziono {len(day_types)} typów dni: {list(day_types.values())}")
+            self.logger.log(f"Aktywne typy dni w zakresie {valid_from} - {valid_to}: {list(active_day_types.values())}")
 
-        # calendar.txt - definicje serwisów z mapowaniem na dni tygodnia
+        # Grupuj typy dni według mapowania na dni tygodnia
+        # weekdays_to_types: {(mon,tue,wed,thu,fri,sat,sun): [type_id1, type_id2, ...]}
+        weekdays_to_types = {}
+        for type_id, type_name in active_day_types.items():
+            weekdays = self._map_day_type_to_weekdays(type_name)
+            if weekdays not in weekdays_to_types:
+                weekdays_to_types[weekdays] = []
+            weekdays_to_types[weekdays].append(type_id)
+
+        if self.logger:
+            self.logger.log(f"Zgrupowano w {len(weekdays_to_types)} unikalnych kombinacji dni tygodnia")
+
+        # Mapowanie: stary type_id -> nowy service_id
+        # Wszystkie typy dni o tych samych dniach tygodnia dostaną ten sam service_id
+        type_to_service = {}
+        service_counter = 1
+
+        # calendar.txt - jeden serwis per unikalna kombinacja dni
         filepath = output_dir / "calendar.txt"
         with open(filepath, 'w', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
             writer.writerow(['service_id', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'start_date', 'end_date'])
 
-            for type_id, type_name in day_types.items():
-                # Mapuj nazwę typu dnia na dni tygodnia
-                weekdays = self._map_day_type_to_weekdays(type_name)
+            for weekdays, type_ids in weekdays_to_types.items():
+                service_id = f"SVC{service_counter}"
+
+                # Mapuj wszystkie stare type_id na nowy service_id
+                for type_id in type_ids:
+                    type_to_service[type_id] = service_id
+
+                type_names = [active_day_types[tid] for tid in type_ids]
+                if self.logger:
+                    self.logger.log(f"  {service_id}: dni={weekdays}, typy={type_names}")
+
                 writer.writerow([
-                    f"SVC{type_id}",
+                    service_id,
                     *weekdays,
                     valid_from.strftime('%Y%m%d'),
                     valid_to.strftime('%Y%m%d')
                 ])
-                if self.logger:
-                    self.logger.log(f"  SVC{type_id} ({type_name}): Mon-Sun = {weekdays}")
+                service_counter += 1
 
-        # calendar_dates.txt - wyjątki (opcjonalnie)
-        cursor.execute("""
-            SELECT dzien, itypdnia
-            FROM tkalendarz
-            WHERE dzien BETWEEN %s AND %s
-            ORDER BY dzien
-        """, (valid_from, valid_to))
+        # Zapisz mapowanie do użycia w _generate_trips
+        self._active_day_types = active_day_types
+        self._type_to_service = type_to_service
 
-        rows = cursor.fetchall()
+        # calendar_dates.txt - pusty (nie używamy wyjątków)
         filepath = output_dir / "calendar_dates.txt"
-
         with open(filepath, 'w', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
             writer.writerow(['service_id', 'date', 'exception_type'])
+            # Pusty - wszystko jest w calendar.txt
 
-            for row in rows:
-                writer.writerow([
-                    f"SVC{row['itypdnia']}",
-                    row['dzien'].strftime('%Y%m%d'),
-                    1  # Service added
-                ])
-
-        return len(day_types)
+        return len(weekdays_to_types)
 
     def _generate_trips(self, cursor, output_dir: Path, valid_from: date, valid_to: date) -> int:
         """Generuje trips.txt z trozklady + tkursy + twarianty + ttabor - tylko aktywne w zakresie dat"""
+        # Wczytaj konfigurację mapowania linii
+        config = GtfsConfigParser()
+
+        self._update_progress("Analizowanie kierunków linii...", 62, "analyze_directions")
+
+        # KROK 1: Pobierz warianty z liczbą kursów i współrzędnymi GPS ostatniego przystanku
         cursor.execute("""
+            SELECT
+                w.id as variant_id,
+                w.ilinia as line_id,
+                first_stop.nazwa as first_stop,
+                first_stop.obszar as first_stop_area,
+                last_stop.nazwa as last_stop,
+                last_stop.obszar as last_stop_area,
+                last_stop.gps_lat as last_stop_lat,
+                last_stop.gps_lon as last_stop_lon,
+                COALESCE(trips.cnt, 0) as trips_count
+            FROM twarianty w
+            OUTER APPLY (
+                SELECT TOP 1 p.nazwa, o.nazwa as obszar
+                FROM ttrasy t
+                JOIN tslupki s ON t.islupek = s.id
+                JOIN tprzystanki p ON s.iprzystanek = p.id
+                LEFT JOIN tobszar o ON p.iobszar = o.id
+                WHERE t.iwariant = w.id
+                ORDER BY t.nr ASC
+            ) first_stop
+            OUTER APPLY (
+                SELECT TOP 1 p.nazwa, o.nazwa as obszar, s.gps_n as gps_lat, s.gps_e as gps_lon
+                FROM ttrasy t
+                JOIN tslupki s ON t.islupek = s.id
+                JOIN tprzystanki p ON s.iprzystanek = p.id
+                LEFT JOIN tobszar o ON p.iobszar = o.id
+                WHERE t.iwariant = w.id
+                AND LOWER(p.nazwa) NOT LIKE '%%tech%%'
+                ORDER BY t.nr DESC
+            ) last_stop
+            OUTER APPLY (
+                SELECT COUNT(*) as cnt
+                FROM tkursy k
+                JOIN trozklady r ON k.irozklad = r.id
+                WHERE k.iwariant = w.id
+                AND r.deleted != 'Y'
+                AND r.waznyod <= %s
+                AND r.waznydo >= %s
+            ) trips
+            WHERE first_stop.nazwa IS NOT NULL
+        """, (valid_to, valid_from))
+
+        # Zbierz dane o wariantach
+        variants_data = []
+        for row in cursor.fetchall():
+            variants_data.append({
+                'variant_id': row['variant_id'],
+                'line_id': row['line_id'],
+                'first_stop': row['first_stop'] or '',
+                'first_stop_area': row['first_stop_area'] or '',
+                'last_stop': row['last_stop'] or '',
+                'last_stop_area': row['last_stop_area'] or '',
+                'last_stop_lat': float(row['last_stop_lat']) if row['last_stop_lat'] else None,
+                'last_stop_lon': float(row['last_stop_lon']) if row['last_stop_lon'] else None,
+                'trips_count': row['trips_count'] or 0
+            })
+
+        # KROK 2: Dla każdej linii, zbierz statystyki celów (z GPS)
+        # {line_id: {last_stop: {'trips': count, 'lat': lat, 'lon': lon}}}
+        line_stats = {}
+        for v in variants_data:
+            line_id = v['line_id']
+            last_stop = v['last_stop']
+            if line_id not in line_stats:
+                line_stats[line_id] = {}
+            if last_stop not in line_stats[line_id]:
+                line_stats[line_id][last_stop] = {
+                    'trips': 0,
+                    'lat': v['last_stop_lat'],
+                    'lon': v['last_stop_lon']
+                }
+            line_stats[line_id][last_stop]['trips'] += v['trips_count']
+            # Aktualizuj współrzędne jeśli brakowało
+            if line_stats[line_id][last_stop]['lat'] is None and v['last_stop_lat']:
+                line_stats[line_id][last_stop]['lat'] = v['last_stop_lat']
+                line_stats[line_id][last_stop]['lon'] = v['last_stop_lon']
+
+        # KROK 3: Dla każdej linii, przypisz direction_id na podstawie GPS
+        # direction_id=0 = kierunek na południe (mniejsza szerokość geograficzna)
+        # direction_id=1 = kierunek na północ (większa szerokość geograficzna)
+        line_main_destinations = {}  # {line_id: {last_stop: direction_id}}
+
+        for line_id, stops in line_stats.items():
+            # Sortuj przystanki według liczby kursów (żeby znaleźć 2 główne)
+            sorted_stops = sorted(stops.items(), key=lambda x: x[1]['trips'], reverse=True)
+
+            if len(sorted_stops) >= 2:
+                main_dest_1 = sorted_stops[0][0]
+                main_dest_2 = sorted_stops[1][0]
+                lat_1 = stops[main_dest_1]['lat']
+                lat_2 = stops[main_dest_2]['lat']
+
+                # Przypisz direction_id na podstawie szerokości geograficznej
+                # Mniejsza lat (bardziej na południe) = direction_id=0
+                # Większa lat (bardziej na północ) = direction_id=1
+                if lat_1 is not None and lat_2 is not None:
+                    if lat_1 <= lat_2:
+                        south_dest, north_dest = main_dest_1, main_dest_2
+                        south_lat, north_lat = lat_1, lat_2
+                    else:
+                        south_dest, north_dest = main_dest_2, main_dest_1
+                        south_lat, north_lat = lat_2, lat_1
+                else:
+                    # Brak GPS - użyj alfabetycznego porządku
+                    if main_dest_1 < main_dest_2:
+                        south_dest, north_dest = main_dest_1, main_dest_2
+                    else:
+                        south_dest, north_dest = main_dest_2, main_dest_1
+                    south_lat = north_lat = None
+
+                line_main_destinations[line_id] = {
+                    south_dest: 0,  # kierunek na południe
+                    north_dest: 1   # kierunek na północ
+                }
+
+                # Pozostałe cele - przypisz na podstawie ich położenia GPS
+                for dest, info in sorted_stops[2:]:
+                    dest_lat = info['lat']
+                    if dest_lat is not None and south_lat is not None and north_lat is not None:
+                        # Oblicz który główny cel jest bliżej
+                        dist_to_south = abs(dest_lat - south_lat)
+                        dist_to_north = abs(dest_lat - north_lat)
+                        if dist_to_south <= dist_to_north:
+                            line_main_destinations[line_id][dest] = 0
+                        else:
+                            line_main_destinations[line_id][dest] = 1
+                    else:
+                        # Sprawdź podobieństwo nazw
+                        assigned = False
+                        for main_dest, dir_id in [(south_dest, 0), (north_dest, 1)]:
+                            if dest in main_dest or main_dest in dest:
+                                line_main_destinations[line_id][dest] = dir_id
+                                assigned = True
+                                break
+                        if not assigned:
+                            line_main_destinations[line_id][dest] = 0
+
+            elif len(sorted_stops) == 1:
+                line_main_destinations[line_id] = {sorted_stops[0][0]: 0}
+            else:
+                line_main_destinations[line_id] = {}
+
+        # KROK 4: Przypisz direction_id do każdego wariantu
+        variant_info = {}
+        for v in variants_data:
+            variant_id = v['variant_id']
+            line_id = v['line_id']
+            first_stop = v['first_stop']
+            last_stop = v['last_stop']
+
+            # Pobierz direction_id na podstawie OSTATNIEGO przystanku (celu)
+            direction_id = line_main_destinations.get(line_id, {}).get(last_stop, 0)
+
+            # trip_headsign = ostatni przystanek (bez [tech])
+            headsign = last_stop
+            if '[tech]' in headsign.lower():
+                headsign = headsign.replace('[tech]', '').replace('[Tech]', '').strip()
+
+            # Dodaj obszar jeśli nie jest zawarty w nazwie
+            last_area = v['last_stop_area']
+            if last_area and last_area.lower() not in headsign.lower():
+                headsign = f"{last_area} {headsign}"
+
+            variant_info[variant_id] = {
+                'first_stop': first_stop,
+                'last_stop': last_stop,
+                'headsign': headsign.strip(),
+                'direction_id': direction_id
+            }
+
+        # Loguj statystyki kierunków
+        if self.logger:
+            self.logger.log(f"Przeanalizowano {len(variant_info)} wariantów dla {len(line_main_destinations)} linii")
+            # Pokaż przykłady dla kilku linii
+            for line_id, destinations in list(line_main_destinations.items())[:5]:
+                if len(destinations) >= 2:
+                    dir0 = [d for d, dir_id in destinations.items() if dir_id == 0]
+                    dir1 = [d for d, dir_id in destinations.items() if dir_id == 1]
+                    self.logger.log(f"  Linia {line_id}: dir0 (południe)={dir0[:2]}, dir1 (północ)={dir1[:2]}")
+
+        # Pobierz aktywne typy dni (ustawione w _generate_calendar)
+        active_day_type_ids = list(getattr(self, '_active_day_types', {}).keys())
+        if not active_day_type_ids:
+            # Fallback - pobierz wszystkie jeśli nie ustawione
+            active_day_type_ids = list(range(1, 100))
+
+        if self.logger:
+            self.logger.log(f"Generowanie kursów tylko dla typów dni: {active_day_type_ids}")
+
+        # Dynamicznie generuj placeholdery dla IN clause
+        placeholders = ','.join(['%s'] * len(active_day_type_ids))
+
+        cursor.execute(f"""
             SELECT DISTINCT
                 k.id as trip_id,
-                r.ilinia as route_id,
+                r.ilinia as line_id,
+                l.nazwa as line_name,
                 r.itypdnia as service_id,
-                w.nazwa as trip_headsign,
+                w.nazwa as variant_name,
                 w.id as shape_id,
                 k.iwariant as variant_id,
                 t.Niskopodlogowy as wheelchair_accessible
             FROM tkursy k
             JOIN trozklady r ON k.irozklad = r.id
             JOIN twarianty w ON k.iwariant = w.id
+            JOIN tlinie l ON r.ilinia = l.id
             LEFT JOIN ttabor t ON k.itabor = t.id
             WHERE r.deleted != 'Y'
             AND r.waznyod <= %s
             AND r.waznydo >= %s
+            AND r.itypdnia IN ({placeholders})
             ORDER BY k.id
-        """, (valid_to, valid_from))
+        """, (valid_to, valid_from, *active_day_type_ids))
 
         rows = cursor.fetchall()
         filepath = output_dir / "trips.txt"
@@ -930,12 +1184,40 @@ class AgcToGtfsConverter:
                 else:
                     wheelchair_value = 0  # Brak informacji
 
+                # Użyj mapowania route_id z konfiguracji (tak jak w routes.txt)
+                line_name = row['line_name']
+                mapped_route_id = config.get_route_id(line_name)
+                if mapped_route_id:
+                    route_id = mapped_route_id
+                else:
+                    route_id = str(row['line_id'])
+
+                # Pobierz info o wariancie
+                var_info = variant_info.get(row['variant_id'], {})
+
+                # trip_headsign: użyj wyliczonego headsign z analizy kierunków
+                # (ostatni przystanek z obszarem, bez [tech])
+                trip_headsign = var_info.get('headsign', '')
+                if not trip_headsign:
+                    # Fallback: nazwa wariantu lub puste
+                    variant_name = row['variant_name'] or ''
+                    # Ignoruj wewnętrzne oznaczenia jak [WJAZD], [ZJAZD]
+                    if variant_name and not any(x in variant_name for x in ['[WJAZD]', '[ZJAZD]', '[tech]']):
+                        trip_headsign = variant_name
+
+                # direction_id z wariantu (wyliczony na podstawie głównych przystanków)
+                direction_id = var_info.get('direction_id', 0)
+
+                # Użyj zmapowanego service_id (grupowanie typów dni)
+                type_to_service = getattr(self, '_type_to_service', {})
+                service_id = type_to_service.get(row['service_id'], f"SVC{row['service_id']}")
+
                 writer.writerow([
-                    str(row['route_id']),
-                    f"SVC{row['service_id']}",
+                    route_id,
+                    service_id,
                     str(row['trip_id']),
-                    row['trip_headsign'] or '',
-                    0,
+                    trip_headsign,
+                    direction_id,
                     str(row['shape_id']),  # shape_id = variant_id
                     wheelchair_value
                 ])
@@ -945,9 +1227,16 @@ class AgcToGtfsConverter:
     def _generate_stop_times(self, cursor, output_dir: Path, valid_from: date, valid_to: date) -> int:
         """Generuje stop_times.txt - tylko dla aktywnych rozkładów (zoptymalizowane)"""
 
+        # Pobierz aktywne typy dni (ustawione w _generate_calendar)
+        active_day_type_ids = list(getattr(self, '_active_day_types', {}).keys())
+        if not active_day_type_ids:
+            active_day_type_ids = list(range(1, 100))
+
+        placeholders = ','.join(['%s'] * len(active_day_type_ids))
+
         # 1. Najpierw pobierz kursy - żeby wiedzieć które warianty i czasy są potrzebne
         self._update_progress("Pobieranie kursów...", 62, "fetch_trips")
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT
                 k.id as trip_id,
                 k.odjazd as departure_time,
@@ -959,8 +1248,9 @@ class AgcToGtfsConverter:
             WHERE r.deleted != 'Y'
             AND r.waznyod <= %s
             AND r.waznydo >= %s
+            AND r.itypdnia IN ({placeholders})
             ORDER BY k.id
-        """, (valid_to, valid_from))
+        """, (valid_to, valid_from, *active_day_type_ids))
 
         trips = cursor.fetchall()
         total_trips = len(trips)

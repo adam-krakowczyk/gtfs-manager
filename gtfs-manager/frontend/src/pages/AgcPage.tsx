@@ -126,8 +126,12 @@ export default function AgcPage() {
     if (activeTask && (activeTask.status === 'completed' || activeTask.status === 'error' || activeTask.status === 'cancelled')) {
       setPollingTaskId(null)
       refetchTasks()
+      // Odśwież dane datasetów w całej aplikacji
+      queryClient.invalidateQueries({ queryKey: ['datasets'] })
+      queryClient.invalidateQueries({ queryKey: ['feedInfo'] })
+      queryClient.invalidateQueries({ queryKey: ['stats'] })
     }
-  }, [activeTask?.status, refetchTasks])
+  }, [activeTask?.status, refetchTasks, queryClient])
 
   const handleCancel = () => {
     if (activeTask) {

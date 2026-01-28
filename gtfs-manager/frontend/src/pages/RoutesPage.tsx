@@ -71,6 +71,20 @@ export default function RoutesPage() {
     }
   }
 
+  // Stałe kolory dla typów pojazdów
+  const getRouteColor = (routeType: number, routeName?: string) => {
+    // Linie metropolitalne (M...) - pomarańczowy
+    if (routeName && routeName.toUpperCase().startsWith('M')) {
+      return '#F97316'  // Pomarańczowy
+    }
+    switch (routeType) {
+      case 0: return '#22C55E'   // Tramwaj - zielony
+      case 3: return '#0EA5E9'   // Autobus - błękitny
+      case 11: return '#374151'  // Trolejbus - ciemno szary
+      default: return '#3B82F6'  // Domyślnie niebieski
+    }
+  }
+
   return (
     <div className="flex gap-6">
       {/* Lista linii */}
@@ -108,7 +122,7 @@ export default function RoutesPage() {
                 >
                   <span
                     className="w-12 h-8 flex items-center justify-center rounded text-white text-sm font-bold"
-                    style={{ backgroundColor: route.route_color ? `#${route.route_color}` : '#3B82F6' }}
+                    style={{ backgroundColor: getRouteColor(route.route_type, route.route_short_name) }}
                   >
                     {route.route_short_name}
                   </span>
@@ -131,7 +145,7 @@ export default function RoutesPage() {
             <div className="flex items-center gap-4 mb-6">
               <span
                 className="w-16 h-12 flex items-center justify-center rounded-lg text-white text-xl font-bold"
-                style={{ backgroundColor: selectedRoute.route_color ? `#${selectedRoute.route_color}` : '#3B82F6' }}
+                style={{ backgroundColor: getRouteColor(selectedRoute.route_type, selectedRoute.route_short_name) }}
               >
                 {selectedRoute.route_short_name}
               </span>
@@ -233,7 +247,7 @@ export default function RoutesPage() {
                       <Polyline
                         positions={routeShape.coordinates}
                         pathOptions={{
-                          color: selectedRoute.route_color ? `#${selectedRoute.route_color}` : '#3B82F6',
+                          color: getRouteColor(selectedRoute.route_type, selectedRoute.route_short_name),
                           weight: 5,
                           opacity: 0.8
                         }}

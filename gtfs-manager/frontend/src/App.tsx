@@ -15,12 +15,16 @@ import ComparePage from './pages/ComparePage'
 function App() {
   const { data: feedInfo } = useQuery({
     queryKey: ['feedInfo'],
-    queryFn: () => gtfsApi.getFeedInfo().then(r => r.data)
+    queryFn: () => gtfsApi.getFeedInfo().then(r => r.data),
+    refetchInterval: 10000,
+    refetchOnWindowFocus: true
   })
 
-  const { data: stats } = useQuery({
-    queryKey: ['stats'],
-    queryFn: () => gtfsApi.getStats().then(r => r.data)
+  const { data: datasets } = useQuery({
+    queryKey: ['datasets'],
+    queryFn: () => gtfsApi.getDatasets().then(r => r.data.datasets),
+    refetchInterval: 10000,
+    refetchOnWindowFocus: true
   })
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
@@ -103,35 +107,51 @@ function App() {
               </NavLink>
             </div>
 
-            {/* Stats */}
-            {stats && stats.routes > 0 && (
+            {/* Stats per Dataset */}
+            {datasets && datasets.length > 0 && (
               <div className="bg-white rounded-xl shadow-sm p-4 mt-4">
                 <h3 className="font-semibold text-gray-700 mb-3 flex items-center gap-2">
                   <BarChart3 className="w-4 h-4" />
                   Statystyki
                 </h3>
-                {stats.dataset_name && (
-                  <div className="mb-3 px-2 py-1 bg-indigo-50 rounded text-xs text-indigo-700 font-medium truncate" title={stats.dataset_name}>
-                    {stats.dataset_name}
-                  </div>
-                )}
-                <div className="space-y-2 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-gray-500">Linie:</span>
-                    <span className="font-medium">{stats.routes.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-500">Przystanki:</span>
-                    <span className="font-medium">{stats.stops.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-500">Kursy:</span>
-                    <span className="font-medium">{stats.trips.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-500">Odjazdy:</span>
-                    <span className="font-medium">{stats.stop_times.toLocaleString()}</span>
-                  </div>
+                <div className="space-y-4">
+                  {datasets.map((dataset) => {
+                    const formatDate = (d: string | null) => {
+                      if (!d || d.length !== 8) return '-'
+                      return `${d.slice(6, 8)}.${d.slice(4, 6)}.${d.slice(0, 4)}`
+                    }
+                    return (
+                      <div key={dataset.id} className={`${dataset.is_primary ? 'border-l-2 border-indigo-500 pl-2' : ''}`}>
+                        <div className="mb-2 px-2 py-1 bg-indigo-50 rounded text-xs text-indigo-700 font-medium truncate" title={dataset.name}>
+                          {dataset.name}
+                          {dataset.is_primary && <span className="ml-1 text-indigo-400">(główny)</span>}
+                        </div>
+                        {(dataset.feed_start_date || dataset.feed_end_date) && (
+                          <div className="text-xs text-gray-400 mb-1">
+                            {formatDate(dataset.feed_start_date)} - {formatDate(dataset.feed_end_date)}
+                          </div>
+                        )}
+                        <div className="space-y-1 text-sm">
+                          <div className="flex justify-between">
+                            <span className="text-gray-500">Linie:</span>
+                            <span className="font-medium">{(dataset.routes_count || 0).toLocaleString()}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-gray-500">Przystanki:</span>
+                            <span className="font-medium">{(dataset.stops_count || 0).toLocaleString()}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-gray-500">Kursy:</span>
+                            <span className="font-medium">{(dataset.trips_count || 0).toLocaleString()}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-gray-500">Odjazdy:</span>
+                            <span className="font-medium">{(dataset.stop_times_count || 0).toLocaleString()}</span>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
             )}

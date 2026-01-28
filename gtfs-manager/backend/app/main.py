@@ -536,11 +536,18 @@ async def get_feed_info(db: Session = Depends(get_db)):
 @app.get("/api/routes", response_model=List[RouteResponse])
 async def get_routes(
     search: Optional[str] = None,
-    limit: int = Query(100, le=500),
+    limit: int = Query(1000, le=2000),
     db: Session = Depends(get_db)
 ):
-    """Pobiera listę linii/tras"""
+    """Pobiera listę linii/tras z głównego datasetu"""
+    # Znajdź główny dataset
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+
     query = db.query(Route)
+
+    # Filtruj po głównym datasecie
+    if primary_dataset:
+        query = query.filter(Route.dataset_id == primary_dataset.id)
 
     if search:
         query = query.filter(
@@ -550,7 +557,8 @@ async def get_routes(
             )
         )
 
-    routes = query.order_by(Route.route_short_name).limit(limit).all()
+    # Sortuj po typie (tramwaje najpierw), potem po nazwie
+    routes = query.order_by(Route.route_type, Route.route_short_name).limit(limit).all()
     return routes
 
 
@@ -560,8 +568,13 @@ async def get_stops(
     limit: int = Query(100, le=500),
     db: Session = Depends(get_db)
 ):
-    """Pobiera listę przystanków - wyszukuje po nazwie, stop_id i stop_code"""
+    """Pobiera listę przystanków z głównego datasetu"""
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+
     query = db.query(Stop)
+
+    if primary_dataset:
+        query = query.filter(Stop.dataset_id == primary_dataset.id)
 
     if search:
         query = query.filter(
@@ -578,8 +591,10 @@ async def get_stops(
 
 @app.get("/api/stops/all")
 async def get_all_stops(db: Session = Depends(get_db)):
-    """Pobiera wszystkie przystanki (do mapy)"""
-    stops = db.query(
+    """Pobiera wszystkie przystanki z głównego datasetu (do mapy)"""
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+
+    query = db.query(
         Stop.stop_id,
         Stop.stop_code,
         Stop.stop_name,
@@ -589,7 +604,12 @@ async def get_all_stops(db: Session = Depends(get_db)):
     ).filter(
         Stop.stop_lat != None,
         Stop.stop_lon != None
-    ).all()
+    )
+
+    if primary_dataset:
+        query = query.filter(Stop.dataset_id == primary_dataset.id)
+
+    stops = query.all()
 
     return [
         {
@@ -606,14 +626,21 @@ async def get_all_stops(db: Session = Depends(get_db)):
 
 @app.get("/api/cities")
 async def get_cities(db: Session = Depends(get_db)):
-    """Pobiera listę miast z liczbą przystanków"""
-    cities = db.query(
+    """Pobiera listę miast z liczbą przystanków z głównego datasetu"""
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+
+    query = db.query(
         Stop.city,
         func.count(Stop.id).label('stop_count')
     ).filter(
         Stop.city != None,
         Stop.city != ''
-    ).group_by(
+    )
+
+    if primary_dataset:
+        query = query.filter(Stop.dataset_id == primary_dataset.id)
+
+    cities = query.group_by(
         Stop.city
     ).order_by(
         Stop.city
@@ -632,8 +659,13 @@ async def get_city_stops(
     limit: int = Query(200, le=1000),
     db: Session = Depends(get_db)
 ):
-    """Pobiera przystanki w danym mieście"""
+    """Pobiera przystanki w danym mieście z głównego datasetu"""
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+
     query = db.query(Stop).filter(Stop.city == city)
+
+    if primary_dataset:
+        query = query.filter(Stop.dataset_id == primary_dataset.id)
 
     if search:
         query = query.filter(Stop.stop_name.ilike(f"%{search}%"))
@@ -721,6 +753,9 @@ async def get_stop_departures(
     db: Session = Depends(get_db)
 ):
     """Pobiera odjazdy z przystanku"""
+    # Znajdź główny dataset
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+
     # Domyślnie dzisiaj
     if not date_str:
         date_str = datetime.now().strftime("%Y%m%d")
@@ -740,36 +775,48 @@ async def get_stop_departures(
     day_column = day_columns[day_of_week]
 
     # Znajdź aktywne serwisy dla danego dnia
-    active_services = db.query(Calendar.service_id).filter(
+    calendar_query = db.query(Calendar.service_id).filter(
         and_(
             Calendar.start_date <= date_str,
             Calendar.end_date >= date_str,
             getattr(Calendar, day_column) == 1
         )
-    ).all()
+    )
+    if primary_dataset:
+        calendar_query = calendar_query.filter(Calendar.dataset_id == primary_dataset.id)
+
+    active_services = calendar_query.all()
     active_service_ids = [s[0] for s in active_services]
 
     if not active_service_ids:
         return []
 
     # Pobierz odjazdy
-    departures = db.query(
+    departures_query = db.query(
         StopTime.departure_time,
         Trip.trip_headsign,
         Route.route_short_name,
         Route.route_long_name,
-        Route.route_color
+        Route.route_type
     ).join(
         Trip, StopTime.trip_id == Trip.trip_id
     ).join(
-        Route, Trip.route_id == Route.route_id
+        Route, and_(
+            Trip.route_id == Route.route_id,
+            Route.dataset_id == Trip.dataset_id
+        )
     ).filter(
         and_(
             StopTime.stop_id == stop_id,
             Trip.service_id.in_(active_service_ids),
             StopTime.departure_time >= time_from + ":00"
         )
-    ).order_by(
+    )
+
+    if primary_dataset:
+        departures_query = departures_query.filter(Trip.dataset_id == primary_dataset.id)
+
+    departures = departures_query.order_by(
         StopTime.departure_time
     ).limit(limit).all()
 
@@ -779,7 +826,7 @@ async def get_stop_departures(
             "trip_headsign": d[1],
             "route_short_name": d[2],
             "route_long_name": d[3],
-            "route_color": d[4]
+            "route_type": d[4]
         }
         for d in departures
     ]
@@ -787,15 +834,25 @@ async def get_stop_departures(
 
 @app.get("/api/routes/{route_id}")
 async def get_route(route_id: str, db: Session = Depends(get_db)):
-    """Pobiera szczegóły linii"""
-    route = db.query(Route).filter(Route.route_id == route_id).first()
+    """Pobiera szczegóły linii z głównego datasetu"""
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+
+    route_query = db.query(Route).filter(Route.route_id == route_id)
+    if primary_dataset:
+        route_query = route_query.filter(Route.dataset_id == primary_dataset.id)
+
+    route = route_query.first()
     if not route:
         raise HTTPException(status_code=404, detail="Linia nie znaleziona")
 
-    # Pobierz unikalne kierunki (trip_headsign)
-    headsigns = db.query(Trip.trip_headsign, Trip.direction_id).filter(
+    # Pobierz unikalne kierunki (trip_headsign) z tego samego datasetu
+    headsign_query = db.query(Trip.trip_headsign, Trip.direction_id).filter(
         Trip.route_id == route_id
-    ).distinct().all()
+    )
+    if primary_dataset:
+        headsign_query = headsign_query.filter(Trip.dataset_id == primary_dataset.id)
+
+    headsigns = headsign_query.distinct().all()
 
     return {
         "route_id": route.route_id,
@@ -815,18 +872,37 @@ async def get_route_stops(
     db: Session = Depends(get_db)
 ):
     """Pobiera przystanki dla danej linii i kierunku"""
-    # Znajdź pierwszy trip dla tego kierunku
-    trip = db.query(Trip).filter(
-        and_(
-            Trip.route_id == route_id,
-            Trip.direction_id == direction_id
-        )
-    ).first()
+    from sqlalchemy import func
 
-    if not trip:
+    # Znajdź główny dataset
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+    dataset_id = primary_dataset.id if primary_dataset else None
+
+    # Znajdź trip z NAJWIĘKSZĄ liczbą przystanków dla tego kierunku
+    # (żeby pokazać pełną trasę, nie skrócony wariant)
+    query = db.query(
+        Trip.trip_id,
+        func.count(StopTime.stop_id).label('stops_count')
+    ).join(
+        StopTime, and_(Trip.trip_id == StopTime.trip_id, Trip.dataset_id == StopTime.dataset_id)
+    ).filter(
+        Trip.route_id == route_id,
+        Trip.direction_id == direction_id
+    )
+    if dataset_id:
+        query = query.filter(Trip.dataset_id == dataset_id)
+
+    trip_with_most_stops = query.group_by(Trip.trip_id).order_by(func.count(StopTime.stop_id).desc()).first()
+
+    if not trip_with_most_stops:
         return []
 
-    # Pobierz przystanki dla tego tripu
+    trip = db.query(Trip).filter(Trip.trip_id == trip_with_most_stops.trip_id)
+    if dataset_id:
+        trip = trip.filter(Trip.dataset_id == dataset_id)
+    trip = trip.first()
+
+    # Pobierz przystanki dla tego tripu (z tego samego datasetu)
     stop_times = db.query(
         StopTime.stop_sequence,
         StopTime.arrival_time,
@@ -836,7 +912,10 @@ async def get_route_stops(
         Stop.stop_lat,
         Stop.stop_lon
     ).join(
-        Stop, StopTime.stop_id == Stop.stop_id
+        Stop, and_(
+            StopTime.stop_id == Stop.stop_id,
+            Stop.dataset_id == trip.dataset_id
+        )
     ).filter(
         StopTime.trip_id == trip.trip_id
     ).order_by(
@@ -874,18 +953,25 @@ async def get_route_timetable(
     except ValueError:
         raise HTTPException(status_code=400, detail="Nieprawidłowy format daty")
 
+    # Znajdź główny dataset
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+
     day_of_week = query_date.weekday()
     day_columns = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
     day_column = day_columns[day_of_week]
 
     # Aktywne serwisy
-    active_services = db.query(Calendar.service_id).filter(
+    calendar_query = db.query(Calendar.service_id).filter(
         and_(
             Calendar.start_date <= date_str,
             Calendar.end_date >= date_str,
             getattr(Calendar, day_column) == 1
         )
-    ).all()
+    )
+    if primary_dataset:
+        calendar_query = calendar_query.filter(Calendar.dataset_id == primary_dataset.id)
+
+    active_services = calendar_query.all()
     active_service_ids = [s[0] for s in active_services]
 
     if not active_service_ids:
@@ -905,6 +991,9 @@ async def get_route_timetable(
             Trip.service_id.in_(active_service_ids)
         )
     )
+
+    if primary_dataset:
+        query = query.filter(Trip.dataset_id == primary_dataset.id)
 
     if stop_id:
         query = query.filter(StopTime.stop_id == stop_id)
@@ -940,30 +1029,39 @@ async def get_route_shape(
     db: Session = Depends(get_db)
 ):
     """Pobiera kształt trasy (współrzędne) dla linii"""
+    # Znajdź główny dataset
+    primary_dataset = db.query(Dataset).filter(Dataset.is_primary == True).first()
+
     # Znajdź trip dla tego kierunku
-    trip = db.query(Trip).filter(
+    trip_query = db.query(Trip).filter(
         and_(
             Trip.route_id == route_id,
             Trip.direction_id == direction_id,
             Trip.shape_id != None,
             Trip.shape_id != ''
         )
-    ).first()
+    )
+    if primary_dataset:
+        trip_query = trip_query.filter(Trip.dataset_id == primary_dataset.id)
+
+    trip = trip_query.first()
 
     if not trip or not trip.shape_id:
         return {"coordinates": [], "stops": []}
 
-    # Pobierz punkty kształtu
-    shape_points = db.query(
+    # Pobierz punkty kształtu (z tego samego datasetu)
+    shape_query = db.query(
         Shape.shape_pt_lat,
         Shape.shape_pt_lon
     ).filter(
         Shape.shape_id == trip.shape_id
-    ).order_by(
-        Shape.shape_pt_sequence
-    ).all()
+    )
+    if primary_dataset:
+        shape_query = shape_query.filter(Shape.dataset_id == primary_dataset.id)
 
-    # Pobierz przystanki na trasie
+    shape_points = shape_query.order_by(Shape.shape_pt_sequence).all()
+
+    # Pobierz przystanki na trasie (z tego samego datasetu)
     stop_times = db.query(
         StopTime.stop_sequence,
         Stop.stop_id,
@@ -971,7 +1069,10 @@ async def get_route_shape(
         Stop.stop_lat,
         Stop.stop_lon
     ).join(
-        Stop, StopTime.stop_id == Stop.stop_id
+        Stop, and_(
+            StopTime.stop_id == Stop.stop_id,
+            Stop.dataset_id == trip.dataset_id
+        )
     ).filter(
         StopTime.trip_id == trip.trip_id
     ).order_by(
@@ -1015,16 +1116,18 @@ async def get_stats(db: Session = Depends(get_db)):
         # Brak głównego datasetu - sprawdź czy są jakiekolwiek datasety
         any_dataset = db.query(Dataset).first()
         if any_dataset:
-            # Są datasety ale żaden nie jest główny - pokaż 0 i info
+            # Są datasety ale żaden nie jest główny - automatycznie ustaw pierwszy jako główny
+            any_dataset.is_primary = True
+            db.commit()
+            # Zwróć statystyki dla tego datasetu
             return {
-                "routes": 0,
-                "stops": 0,
-                "trips": 0,
-                "stop_times": 0,
-                "services": 0,
-                "dataset_name": None,
-                "dataset_id": None,
-                "info": "Wybierz główny dataset w zakładce Porównanie"
+                "routes": db.query(func.count(Route.id)).filter(Route.dataset_id == any_dataset.id).scalar() or 0,
+                "stops": db.query(func.count(Stop.id)).filter(Stop.dataset_id == any_dataset.id).scalar() or 0,
+                "trips": db.query(func.count(Trip.id)).filter(Trip.dataset_id == any_dataset.id).scalar() or 0,
+                "stop_times": db.query(func.count(StopTime.id)).filter(StopTime.dataset_id == any_dataset.id).scalar() or 0,
+                "services": db.query(func.count(Calendar.id)).filter(Calendar.dataset_id == any_dataset.id).scalar() or 0,
+                "dataset_name": any_dataset.name,
+                "dataset_id": any_dataset.id
             }
         else:
             # Brak datasetów - zwróć 0
@@ -1673,6 +1776,12 @@ async def save_agc_schedule(config: AgcScheduleConfig):
 async def get_datasets(db: Session = Depends(get_db)):
     """Pobiera listę wszystkich datasetów"""
     datasets = db.query(Dataset).order_by(Dataset.loaded_at.desc()).all()
+
+    # Jeśli są datasety ale żaden nie jest główny - ustaw pierwszy jako główny
+    if datasets and not any(d.is_primary for d in datasets):
+        datasets[0].is_primary = True
+        db.commit()
+
     return {
         "datasets": [
             {
@@ -1882,15 +1991,27 @@ async def get_dataset_route_stops(
     if not route:
         raise HTTPException(status_code=404, detail="Linia nie znaleziona")
 
-    # Znajdź trip dla tego kierunku
-    trip = db.query(Trip).filter(
+    # Znajdź trip z NAJWIĘKSZĄ liczbą przystanków dla tego kierunku
+    # (żeby pokazać pełną trasę, nie skrócony wariant)
+    from sqlalchemy import func
+    trip_with_most_stops = db.query(
+        Trip.trip_id,
+        func.count(StopTime.stop_id).label('stops_count')
+    ).join(
+        StopTime, and_(Trip.trip_id == StopTime.trip_id, Trip.dataset_id == StopTime.dataset_id)
+    ).filter(
         Trip.dataset_id == dataset_id,
         Trip.route_id == route.route_id,
         Trip.direction_id == direction_id
-    ).first()
+    ).group_by(Trip.trip_id).order_by(func.count(StopTime.stop_id).desc()).first()
 
-    if not trip:
+    if not trip_with_most_stops:
         return {"stops": []}
+
+    trip = db.query(Trip).filter(
+        Trip.dataset_id == dataset_id,
+        Trip.trip_id == trip_with_most_stops.trip_id
+    ).first()
 
     # Pobierz przystanki
     stop_times = db.query(
@@ -1987,15 +2108,7 @@ async def compare_routes(request: CompareRequest, db: Session = Depends(get_db))
                     "value_a": route_a.route_type,
                     "value_b": route_b.route_type
                 })
-            # Porównanie case-insensitive dla route_color
-            color_a = (route_a.route_color or '').lower()
-            color_b = (route_b.route_color or '').lower()
-            if color_a != color_b:
-                differences.append({
-                    "field": "route_color",
-                    "value_a": route_a.route_color,
-                    "value_b": route_b.route_color
-                })
+            # Kolory są ignorowane w porównaniu - używamy stałych kolorów na froncie
 
             if differences:
                 different.append({

@@ -49,7 +49,7 @@ export interface Departure {
   route_long_name: string
   trip_headsign: string
   departure_time: string
-  route_color?: string
+  route_type: number
 }
 
 export interface TaskStatus {
@@ -118,6 +118,22 @@ export interface Stats {
   services: number
   dataset_name?: string
   dataset_id?: number
+}
+
+export interface Dataset {
+  id: number
+  name: string
+  source_file: string
+  source_type: string
+  loaded_at: string | null
+  feed_start_date: string | null
+  feed_end_date: string | null
+  feed_version: string | null
+  is_primary: boolean
+  routes_count: number | null
+  stops_count: number | null
+  trips_count: number | null
+  stop_times_count: number | null
 }
 
 export interface CalendarDates {
@@ -245,7 +261,8 @@ export const agcApi = {
 export const gtfsApi = {
   getFeedInfo: () => api.get<FeedInfo | null>('/feed-info'),
   getStats: () => api.get<Stats>('/stats'),
-  getRoutes: (search?: string) => api.get<Route[]>('/routes', { params: { search, limit: 500 } }),
+  getDatasets: () => api.get<{ datasets: Dataset[] }>('/datasets'),
+  getRoutes: (search?: string) => api.get<Route[]>('/routes', { params: { search, limit: 1500 } }),
   getRoute: (routeId: string) => api.get<Route>(`/routes/${routeId}`),
   getRouteStops: (routeId: string, directionId: number = 0) =>
     api.get<Stop[]>(`/routes/${routeId}/stops`, { params: { direction_id: directionId } }),

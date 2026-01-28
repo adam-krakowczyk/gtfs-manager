@@ -135,6 +135,20 @@ export default function TimetablePage() {
     return days[date.getDay()]
   }
 
+  // Stałe kolory dla typów pojazdów
+  const getRouteColor = (routeType: number, routeName?: string) => {
+    // Linie metropolitalne (M...) - pomarańczowy
+    if (routeName && routeName.toUpperCase().startsWith('M')) {
+      return '#F97316'  // Pomarańczowy
+    }
+    switch (routeType) {
+      case 0: return '#22C55E'   // Tramwaj - zielony
+      case 3: return '#0EA5E9'   // Autobus - błękitny
+      case 11: return '#374151'  // Trolejbus - ciemno szary
+      default: return '#3B82F6'  // Domyślnie niebieski
+    }
+  }
+
   // Filtruj daty zmian - tylko przyszłe i w zakresie ważności
   const relevantChangeDates = useMemo(() => {
     if (!calendarDates?.change_dates) return []
@@ -170,7 +184,7 @@ export default function TimetablePage() {
     <button
       onClick={() => handleRouteSelect(route)}
       className="px-3 py-2 rounded text-white text-sm font-bold hover:opacity-80 transition-opacity min-w-[50px]"
-      style={{ backgroundColor: route.route_color ? `#${route.route_color}` : '#3B82F6' }}
+      style={{ backgroundColor: getRouteColor(route.route_type, route.route_short_name) }}
     >
       {route.route_short_name}
     </button>
@@ -284,14 +298,22 @@ export default function TimetablePage() {
               title="Trolejbus"
               icon={<Zap className="w-6 h-6" />}
               routes={groupedRoutes.trolleys}
-              color="#7C3AED"
+              color="#374151"
+            />
+
+            {/* Linie Metropolitalne */}
+            <RouteSection
+              title="Linia Metropolitalna"
+              icon={<Bus className="w-6 h-6" />}
+              routes={groupedRoutes.busMetro}
+              color="#F97316"
             />
 
             {/* Autobusy */}
             <div className="mb-6">
-              <div className="flex items-center gap-2 mb-4 pb-2 border-b-2 border-blue-600">
-                <Bus className="w-6 h-6 text-blue-600" />
-                <h3 className="font-bold text-lg text-blue-600">Autobus</h3>
+              <div className="flex items-center gap-2 mb-4 pb-2 border-b-2 border-sky-500">
+                <Bus className="w-6 h-6 text-sky-500" />
+                <h3 className="font-bold text-lg text-sky-500">Autobus</h3>
               </div>
 
               {/* Normalne */}
@@ -312,18 +334,6 @@ export default function TimetablePage() {
                   <h4 className="text-sm font-semibold text-gray-600 mb-2 uppercase tracking-wide">Nocna</h4>
                   <div className="flex flex-wrap gap-2">
                     {groupedRoutes.busNight.map(route => (
-                      <RouteButton key={route.route_id} route={route} />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Metropolitalne */}
-              {groupedRoutes.busMetro.length > 0 && (
-                <div className="mb-4">
-                  <h4 className="text-sm font-semibold text-gray-600 mb-2 uppercase tracking-wide">Linia metropolitalna</h4>
-                  <div className="flex flex-wrap gap-2">
-                    {groupedRoutes.busMetro.map(route => (
                       <RouteButton key={route.route_id} route={route} />
                     ))}
                   </div>
@@ -375,7 +385,7 @@ export default function TimetablePage() {
         <div className="flex items-center gap-4">
           <span
             className="w-16 h-12 flex items-center justify-center rounded text-xl font-bold"
-            style={{ backgroundColor: selectedRoute?.route_color ? `#${selectedRoute.route_color}` : '#3B82F6' }}
+            style={{ backgroundColor: selectedRoute ? getRouteColor(selectedRoute.route_type, selectedRoute.route_short_name) : '#3B82F6' }}
           >
             {selectedRoute?.route_short_name}
           </span>
@@ -538,7 +548,7 @@ export default function TimetablePage() {
             <div className="flex items-center gap-4">
               <span
                 className="w-14 h-10 flex items-center justify-center rounded text-lg font-bold"
-                style={{ backgroundColor: selectedRoute?.route_color ? `#${selectedRoute.route_color}` : '#3B82F6' }}
+                style={{ backgroundColor: selectedRoute ? getRouteColor(selectedRoute.route_type, selectedRoute.route_short_name) : '#3B82F6' }}
               >
                 {selectedRoute?.route_short_name}
               </span>

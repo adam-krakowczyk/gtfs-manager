@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import {
   GitCompare, Database, Loader2, AlertCircle, Check, X, Minus,
   ChevronDown, ChevronUp, MapPin, Bus, Clock, FileText, Download, Star, Trash2, Search
@@ -47,8 +48,35 @@ type TabType = 'summary' | 'routes' | 'stops' | 'timetable'
 
 export default function ComparePage() {
   const queryClient = useQueryClient()
-  const [datasetA, setDatasetA] = useState<number | null>(null)
-  const [datasetB, setDatasetB] = useState<number | null>(null)
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  // Pobierz wartości z URL (persystencja przy odświeżeniu)
+  const datasetA = searchParams.get('a') ? parseInt(searchParams.get('a')!) : null
+  const datasetB = searchParams.get('b') ? parseInt(searchParams.get('b')!) : null
+
+  // Funkcje do ustawiania datasetów (aktualizują URL)
+  const setDatasetA = (id: number | null) => {
+    setSearchParams(prev => {
+      if (id === null) {
+        prev.delete('a')
+      } else {
+        prev.set('a', id.toString())
+      }
+      return prev
+    }, { replace: true })
+  }
+
+  const setDatasetB = (id: number | null) => {
+    setSearchParams(prev => {
+      if (id === null) {
+        prev.delete('b')
+      } else {
+        prev.set('b', id.toString())
+      }
+      return prev
+    }, { replace: true })
+  }
+
   const [activeTab, setActiveTab] = useState<TabType>('summary')
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
     onlyA: true,
@@ -161,8 +189,8 @@ export default function ComparePage() {
     mutationFn: (datasetId: number) => api.delete<{ task_id: string }>(`/datasets/${datasetId}`),
     onSuccess: (response, datasetId) => {
       // Wyczyść zaznaczenie jeśli usunięto wybrany dataset
-      setDatasetA(prev => prev === datasetId ? null : prev)
-      setDatasetB(prev => prev === datasetId ? null : prev)
+      if (datasetA === datasetId) setDatasetA(null)
+      if (datasetB === datasetId) setDatasetB(null)
       // Rozpocznij polling statusu
       setDeletingTaskId(response.data.task_id)
       setDeleteStatus({ status: 'running', progress: 0, message: 'Rozpoczynanie usuwania...' })
