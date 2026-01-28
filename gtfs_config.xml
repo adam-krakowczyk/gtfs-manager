@@ -1,0 +1,17 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<gtfs>
+	<folder>F:\local_GTFS</folder>
+	<status>1</status>
+	<daysToExport>21</daysToExport>
+	<publisher name="GZM ZTM" url="http://metropoliagzm.pl/"/>
+	<carrier name="GZM ZTM" phoneNo="800 16 30 30" url="https://www.metropoliaztm.pl/pl/"/>
+	<lines include="1" all="1">
+		<line name="A"/>
+		
+	</lines>
+	<daytypes include="1" all="1">
+		<daytype name="$$N"/>
+		
+		
+	</daytypes>
+</gtfs>

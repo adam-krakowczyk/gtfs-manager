@@ -1,0 +1,88 @@
+version: '3.8'
+
+services:
+  # Baza danych PostgreSQL
+  db:
+    image: postgres:16-alpine
+    container_name: gtfs-db
+    environment:
+      POSTGRES_USER: gtfs
+      POSTGRES_PASSWORD: gtfs
+      POSTGRES_DB: gtfs
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gtfs"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # SQL Server do odczytu backupów AGC
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: gtfs-mssql
+    environment:
+      - ACCEPT_EULA=Y
+      - MSSQL_SA_PASSWORD=GtfsPass123!
+      - MSSQL_PID=Express
+    volumes:
+      - mssql_data:/var/opt/mssql
+      - gtfs_data:/app/data:ro
+    ports:
+      - "1433:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P GtfsPass123! -C -Q 'SELECT 1' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    profiles:
+      - agc
+    restart: unless-stopped
+
+  # Backend FastAPI
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: gtfs-backend
+    environment:
+      - DATABASE_URL=postgresql://gtfs:gtfs@db:5432/gtfs
+      - MSSQL_SERVER=mssql
+      - MSSQL_SA_PASSWORD=GtfsPass123!
+      - DATA_DIR=/app/data
+      - FTP_HOST=${FTP_HOST:-}
+      - FTP_USER=${FTP_USER:-}
+      - FTP_PASSWORD=${FTP_PASSWORD:-}
+      - FTP_PATH=${FTP_PATH:-/}
+      - CHECK_INTERVAL_MINUTES=${CHECK_INTERVAL_MINUTES:-60}
+    volumes:
+      - gtfs_data:/app/data
+      - ../gtfs.ini:/app/config/gtfs.ini:ro
+      - ../gtfs_config.xml:/app/config/gtfs_config.xml:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Frontend React
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: gtfs-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  gtfs_data:
+  mssql_data:
