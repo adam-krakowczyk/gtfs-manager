@@ -735,6 +735,7 @@ class AgcToGtfsConverter:
             if variant_row:
                 variant_id = variant_row['id']
                 # Pobierz pierwszy i ostatni przystanek wariantu
+                # Wyklucz przystanki techniczne (zawierające "tech" w nazwie)
                 cursor.execute("""
                     SELECT
                         (SELECT TOP 1 o.nazwa + ' ' + p.nazwa
@@ -743,6 +744,7 @@ class AgcToGtfsConverter:
                          JOIN tprzystanki p ON s.iprzystanek = p.id
                          LEFT JOIN tobszar o ON p.iobszar = o.id
                          WHERE t.iwariant = %s
+                         AND LOWER(p.nazwa) NOT LIKE '%%tech%%'
                          ORDER BY t.nr ASC) as first_stop,
                         (SELECT TOP 1 o.nazwa + ' ' + p.nazwa
                          FROM ttrasy t
@@ -750,6 +752,7 @@ class AgcToGtfsConverter:
                          JOIN tprzystanki p ON s.iprzystanek = p.id
                          LEFT JOIN tobszar o ON p.iobszar = o.id
                          WHERE t.iwariant = %s
+                         AND LOWER(p.nazwa) NOT LIKE '%%tech%%'
                          ORDER BY t.nr DESC) as last_stop
                 """, (variant_id, variant_id))
                 stops_row = cursor.fetchone()
