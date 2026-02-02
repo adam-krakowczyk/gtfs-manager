@@ -178,10 +178,10 @@ def get_gtfs_config() -> GtfsConfigParser:
     return _config_parser
 
 # Konfiguracja SQL Server
-MSSQL_SERVER = os.getenv("MSSQL_SERVER", "mssql")
-MSSQL_PASSWORD = os.getenv("MSSQL_SA_PASSWORD", "GtfsPass123!")
-MSSQL_USER = "sa"
-MSSQL_DATABASE = "agc_restore"
+MSSQL_SERVER = os.getenv("AGC_DB_SERVER", os.getenv("MSSQL_SERVER", "mssql"))
+MSSQL_PASSWORD = os.getenv("AGC_DB_PASSWORD", os.getenv("MSSQL_SA_PASSWORD", "AgcSecure123!"))
+MSSQL_USER = os.getenv("AGC_DB_USER", "sa")
+MSSQL_DATABASE = os.getenv("AGC_DB_NAME", "AGC")
 
 
 def get_sftp_config() -> dict:
