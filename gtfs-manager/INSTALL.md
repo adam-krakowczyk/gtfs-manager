@@ -5,7 +5,7 @@
 - **System operacyjny**: Linux (Ubuntu 20.04+ / Debian 11+ / CentOS 8+)
 - **Docker**: 20.10+
 - **Docker Compose**: 2.0+
-- **RAM**: minimum 4 GB (zalecane 8 GB)
+- **RAM**: minimum 4 GB (zalecane 8 GB) - MSSQL wymaga min. 2 GB
 - **Dysk**: minimum 20 GB wolnego miejsca
 - **Porty**: 3000 (lub inny skonfigurowany w .env)
 
@@ -80,10 +80,28 @@ Aplikacja będzie dostępna pod adresem: `http://ADRES_SERWERA:3000`
 | `DB_USER` | Użytkownik bazy danych | `gtfs` |
 | `DB_PASSWORD` | Hasło bazy danych | **ZMIEŃ!** |
 | `DB_NAME` | Nazwa bazy danych | `gtfs` |
-| `AGC_DB_SERVER` | Serwer bazy AGC (opcjonalne) | - |
-| `AGC_DB_NAME` | Nazwa bazy AGC | - |
-| `AGC_DB_USER` | Użytkownik bazy AGC | - |
-| `AGC_DB_PASSWORD` | Hasło bazy AGC | - |
+| `AGC_DB_SERVER` | Serwer bazy AGC (MSSQL) | `mssql` (kontener) |
+| `AGC_DB_NAME` | Nazwa bazy AGC | `AGC` |
+| `AGC_DB_USER` | Użytkownik bazy AGC | `sa` |
+| `AGC_DB_PASSWORD` | Hasło bazy AGC | **ZMIEŃ!** |
+
+### Baza danych MSSQL (AGC)
+
+Aplikacja zawiera kontener MSSQL Server 2022 Express do obsługi bazy AGC. Kontener uruchamia się automatycznie.
+
+**Ważne**: Zmień hasło `AGC_DB_PASSWORD` w pliku `.env` na silne hasło (min. 8 znaków, duża litera, cyfra, znak specjalny).
+
+Aby zaimportować bazę AGC z pliku BAK:
+```bash
+# Skopiuj plik BAK do kontenera
+docker cp /ścieżka/do/AGC.bak gtfs-mssql:/var/opt/mssql/backup/
+
+# Przywróć bazę
+docker exec -it gtfs-mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'TwojeHaslo' -C -Q "
+RESTORE DATABASE AGC FROM DISK='/var/opt/mssql/backup/AGC.bak'
+WITH MOVE 'AGC' TO '/var/opt/mssql/data/AGC.mdf',
+MOVE 'AGC_log' TO '/var/opt/mssql/data/AGC_log.ldf'"
+```
 
 ### Pliki konfiguracyjne AGC (opcjonalne)
 

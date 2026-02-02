@@ -19,6 +19,25 @@ services:
     networks:
       - gtfs-network
 
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: gtfs-mssql
+    restart: always
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${AGC_DB_PASSWORD:-AgcSecure123!}
+      MSSQL_PID: Express
+    volumes:
+      - mssql_data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"${AGC_DB_PASSWORD:-AgcSecure123!}\" -C -Q 'SELECT 1' -b || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"${AGC_DB_PASSWORD:-AgcSecure123!}\" -Q 'SELECT 1' -b || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+    networks:
+      - gtfs-network
+
   backend:
     image: gtfs-manager-backend:latest
     build:
@@ -29,13 +48,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      mssql:
+        condition: service_healthy
     environment:
       DATABASE_URL: postgresql://${DB_USER:-gtfs}:${DB_PASSWORD:-gtfs_secure_password}@db:5432/${DB_NAME:-gtfs}
       DATA_DIR: /app/data
-      AGC_DB_SERVER: ${AGC_DB_SERVER:-}
-      AGC_DB_NAME: ${AGC_DB_NAME:-}
-      AGC_DB_USER: ${AGC_DB_USER:-}
-      AGC_DB_PASSWORD: ${AGC_DB_PASSWORD:-}
+      AGC_DB_SERVER: ${AGC_DB_SERVER:-mssql}
+      AGC_DB_NAME: ${AGC_DB_NAME:-AGC}
+      AGC_DB_USER: ${AGC_DB_USER:-sa}
+      AGC_DB_PASSWORD: ${AGC_DB_PASSWORD:-AgcSecure123!}
     volumes:
       - gtfs_data:/app/data
       - ./config:/app/config:ro
@@ -61,6 +82,8 @@ volumes:
     name: gtfs_postgres_data
   gtfs_data:
     name: gtfs_app_data
+  mssql_data:
+    name: gtfs_mssql_data
 
 networks:
   gtfs-network:
