@@ -69,6 +69,17 @@ class GtfsMerger:
             writer.writeheader()
             writer.writerows(rows)
 
+    def _write_csv_with_headers(self, filepath: Path, headers: List[str], rows: List[Dict]):
+        """Zapisuje plik CSV zawsze z nagłówkami, nawet jeśli rows jest puste"""
+        if not headers:
+            return
+
+        with open(filepath, 'w', encoding='utf-8', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=headers, extrasaction='ignore')
+            writer.writeheader()
+            if rows:
+                writer.writerows(rows)
+
     def merge(self, output_name: str = None) -> Tuple[Path, Dict]:
         """Główna metoda łącząca paczki GTFS. Zwraca (ścieżka_zip, statystyki)"""
         extracted_dirs = self.extract_all()
@@ -113,9 +124,27 @@ class GtfsMerger:
         self.write_csv(output_dir / 'calendar.txt', headers, all_calendar)
         stats["calendar"] = len(all_calendar)
 
-        # 2. Łączenie trips.txt
+        # 1b. Łączenie calendar_dates.txt (wyjątki kalendarzowe)
+        all_calendar_dates = []
+        calendar_dates_headers = ['service_id', 'date', 'exception_type']
+        for prefix, dir_path in zip(prefixes, extracted_dirs):
+            h, rows = self.read_csv(dir_path / 'calendar_dates.txt')
+            if h:
+                calendar_dates_headers = h
+            for row in rows:
+                row['service_id'] = f"{prefix}_{row['service_id']}"
+                all_calendar_dates.append(row)
+        # Zawsze twórz plik calendar_dates.txt, nawet pusty (z nagłówkami)
+        self._write_csv_with_headers(output_dir / 'calendar_dates.txt', calendar_dates_headers, all_calendar_dates)
+
+        # 2. Łączenie trips.txt z zachowaniem trip_id dla identycznych tripów
         all_trips = []
         headers = []
+        # Mapowanie: oryginalny trip_id -> przydzielony trip_id (dla zachowania stabilności)
+        # Klucz: oryginalny trip_id (bez prefiksu)
+        # Wartość: przydzielony trip_id
+        stable_trip_ids: Dict[str, str] = {}
+
         for prefix, dir_path in zip(prefixes, extracted_dirs):
             h, rows = self.read_csv(dir_path / 'trips.txt')
             if h:
@@ -123,7 +152,16 @@ class GtfsMerger:
             for row in rows:
                 old_trip_id = row['trip_id']
                 old_service_id = row['service_id']
-                new_trip_id = f"{prefix}_{old_trip_id}"
+
+                # Sprawdź czy ten trip_id już był przydzielony (z wcześniejszej paczki)
+                if old_trip_id in stable_trip_ids:
+                    # Użyj istniejącego trip_id (z pierwszej paczki gdzie wystąpił)
+                    new_trip_id = stable_trip_ids[old_trip_id]
+                else:
+                    # Pierwszy raz widzimy ten trip - użyj oryginalnego ID (bez prefiksu)
+                    new_trip_id = old_trip_id
+                    stable_trip_ids[old_trip_id] = new_trip_id
+
                 row['trip_id'] = new_trip_id
                 row['service_id'] = f"{prefix}_{old_service_id}"
                 trip_id_mapping[(prefix, old_trip_id)] = new_trip_id

@@ -95,10 +95,11 @@ export default function ComparePage() {
   const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null)
   const [deleteStatus, setDeleteStatus] = useState<TaskStatus | null>(null)
 
-  // Pobierz listę datasetów
-  const { data: datasetsData, isLoading: loadingDatasets, refetch: refetchDatasets } = useQuery({
+  // Pobierz listę datasetów - używamy tego samego formatu co App.tsx
+  const { data: datasets = [], isLoading: loadingDatasets, refetch: refetchDatasets } = useQuery({
     queryKey: ['datasets'],
-    queryFn: () => api.get('/datasets').then(r => r.data)
+    queryFn: () => api.get('/datasets').then(r => r.data.datasets as Dataset[]),
+    staleTime: 30000 // 30 sekund - nie odświeżaj zbyt często
   })
 
   // Porównanie linii
@@ -197,7 +198,6 @@ export default function ComparePage() {
     }
   })
 
-  const datasets: Dataset[] = datasetsData?.datasets || []
   const datasetAInfo = datasets.find(d => d.id === datasetA)
   const datasetBInfo = datasets.find(d => d.id === datasetB)
 

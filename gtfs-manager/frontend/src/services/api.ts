@@ -84,6 +84,18 @@ export interface SftpConfig {
   password_set?: boolean
 }
 
+export interface SftpOutputConfig {
+  host: string
+  port: number
+  username: string
+  password: string
+  path: string
+  enabled: boolean
+  upload_merged: boolean
+  upload_agc: boolean
+  password_set?: boolean
+}
+
 export interface DownloadFileRequest {
   url?: string
   filename: string
@@ -167,13 +179,50 @@ export const filesApi = {
   getTaskStatus: (taskId: string) => api.get<TaskStatus>(`/tasks/${taskId}`),
   deleteLocal: (filename: string) => api.delete(`/files/local/${filename}`),
   deleteMerged: (filename: string) => api.delete(`/files/merged/${filename}`),
-  clearDatabase: () => api.delete<{ task_id: string; message: string }>('/data')
+  clearDatabase: () => api.delete<{ task_id: string; message: string }>('/data'),
+  uploadToSftp: (filename: string, fileType: 'merged' | 'agc' = 'merged') =>
+    api.post<{ task_id: string; message: string }>(`/files/upload-sftp?filename=${encodeURIComponent(filename)}&file_type=${fileType}`)
 }
 
 export const settingsApi = {
+  // Autoryzacja do ustawień
+  getAuthStatus: () => api.get<{ has_password: boolean }>('/settings/auth/status'),
+  verifyPassword: (password: string) =>
+    api.post<{ valid: boolean }>(`/settings/auth/verify?password=${encodeURIComponent(password)}`),
+  setPassword: (newPassword: string, currentPassword?: string) => {
+    const params = new URLSearchParams({ new_password: newPassword })
+    if (currentPassword) params.append('current_password', currentPassword)
+    return api.post<{ message: string }>(`/settings/auth/set-password?${params}`)
+  },
+  removePassword: (currentPassword: string) =>
+    api.post<{ message: string }>(`/settings/auth/remove-password?current_password=${encodeURIComponent(currentPassword)}`),
+
   getSftp: () => api.get<SftpConfig>('/settings/sftp'),
   saveSftp: (config: SftpConfig) => api.post('/settings/sftp', config),
-  testSftp: (config: SftpConfig) => api.post<{ success: boolean; message: string; files_count?: number }>('/settings/sftp/test', config)
+  testSftp: (config: SftpConfig) => api.post<{ success: boolean; message: string; files_count?: number }>('/settings/sftp/test', config),
+  // SFTP dla AGC (pliki BAK)
+  getSftpAgc: () => api.get<SftpConfig>('/settings/sftp-agc'),
+  saveSftpAgc: (config: SftpConfig) => api.post('/settings/sftp-agc', config),
+  testSftpAgc: (config: SftpConfig) => api.post<{ success: boolean; message: string; files_count?: number }>('/settings/sftp-agc/test', config),
+  // SFTP dla plików wynikowych (upload)
+  getSftpOutput: () => api.get<SftpOutputConfig>('/settings/sftp-output'),
+  saveSftpOutput: (config: SftpOutputConfig) => api.post('/settings/sftp-output', config),
+  testSftpOutput: (config: SftpOutputConfig) => api.post<{ success: boolean; message: string }>('/settings/sftp-output/test', config),
+  // Eksport/Import ustawień
+  exportSettings: (password: string) =>
+    api.get('/settings/export', {
+      params: { encryption_password: password },
+      responseType: 'blob'
+    }),
+  importSettings: (file: File, password: string) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    return api.post<{ success: boolean; message: string; imported_files: string[] }>(
+      `/settings/import?encryption_password=${encodeURIComponent(password)}`,
+      formData,
+      { headers: { 'Content-Type': 'multipart/form-data' } }
+    )
+  }
 }
 
 export const logsApi = {

@@ -1,15 +1,15 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Download, Layers, Upload, RefreshCw, Check, AlertCircle, Loader2, FileArchive, Trash2, Database, Globe, Server } from 'lucide-react'
-import { filesApi, TaskStatus, gtfsApi, DownloadFileRequest } from '../services/api'
+import { Download, Layers, Upload, RefreshCw, Check, AlertCircle, Loader2, FileArchive, Trash2, Database, Globe, Server, Send } from 'lucide-react'
+import { filesApi, gtfsApi, DownloadFileRequest } from '../services/api'
+import { useTaskContext } from '../contexts/TaskContext'
 
 type SourceType = 'web' | 'sftp'
 
 export default function FilesPage() {
   const queryClient = useQueryClient()
+  const { downloadTaskId, setDownloadTaskId, downloadStatus } = useTaskContext()
   const [selectedFiles, setSelectedFiles] = useState<string[]>([])
-  const [activeTask, setActiveTask] = useState<string | null>(null)
-  const [taskStatus, setTaskStatus] = useState<TaskStatus | null>(null)
   const [activeSource, setActiveSource] = useState<SourceType>('web')
 
   // Queries
@@ -38,55 +38,25 @@ export default function FilesPage() {
     queryFn: () => gtfsApi.getStats().then(r => r.data)
   })
 
-  // Poll task status
-  useEffect(() => {
-    if (!activeTask) return
-
-    const interval = setInterval(async () => {
-      try {
-        const response = await filesApi.getTaskStatus(activeTask)
-        setTaskStatus(response.data)
-
-        if (response.data.status === 'completed' || response.data.status === 'error') {
-          clearInterval(interval)
-          refetchLocal()
-          refetchMerged()
-          refetchAvailable()
-          refetchFeedInfo()
-          refetchStats()
-          // Odśwież dane datasetów w całej aplikacji
-          queryClient.invalidateQueries({ queryKey: ['datasets'] })
-        }
-      } catch (e) {
-        clearInterval(interval)
-      }
-    }, 1000)
-
-    return () => clearInterval(interval)
-  }, [activeTask, refetchLocal, refetchMerged, refetchAvailable, refetchFeedInfo, refetchStats])
-
   // Mutations
   const downloadMutation = useMutation({
     mutationFn: (files: string[]) => filesApi.download(files),
     onSuccess: (data) => {
-      setActiveTask(data.data.task_id)
-      setTaskStatus({ status: 'running', message: 'Pobieranie plików...' })
+      setDownloadTaskId(data.data.task_id)
     }
   })
 
   const downloadV2Mutation = useMutation({
     mutationFn: (files: DownloadFileRequest[]) => filesApi.downloadV2(files),
     onSuccess: (data) => {
-      setActiveTask(data.data.task_id)
-      setTaskStatus({ status: 'running', message: 'Pobieranie plików...' })
+      setDownloadTaskId(data.data.task_id)
     }
   })
 
   const mergeMutation = useMutation({
     mutationFn: (files: string[]) => filesApi.merge(files),
     onSuccess: (data) => {
-      setActiveTask(data.data.task_id)
-      setTaskStatus({ status: 'running', message: 'Łączenie plików...' })
+      setDownloadTaskId(data.data.task_id)
     }
   })
 
@@ -94,8 +64,7 @@ export default function FilesPage() {
     mutationFn: ({ filename, replacePrimary }: { filename: string; replacePrimary: boolean }) =>
       filesApi.load(filename, replacePrimary),
     onSuccess: (data) => {
-      setActiveTask(data.data.task_id)
-      setTaskStatus({ status: 'running', message: 'Ładowanie danych do bazy...' })
+      setDownloadTaskId(data.data.task_id)
     }
   })
 
@@ -111,6 +80,13 @@ export default function FilesPage() {
     mutationFn: (filename: string) => filesApi.deleteMerged(filename),
     onSuccess: () => {
       refetchMerged()
+    }
+  })
+
+  const uploadToSftpMutation = useMutation({
+    mutationFn: (filename: string) => filesApi.uploadToSftp(filename, 'merged'),
+    onSuccess: (data) => {
+      setDownloadTaskId(data.data.task_id)
     }
   })
 
@@ -168,32 +144,32 @@ export default function FilesPage() {
   return (
     <div className="space-y-6">
       {/* Task Status */}
-      {taskStatus && (
+      {downloadStatus && (
         <div className={`p-4 rounded-lg ${
-          taskStatus.status === 'running' ? 'bg-blue-50 text-blue-700' :
-          taskStatus.status === 'completed' ? 'bg-green-50 text-green-700' :
+          downloadStatus.status === 'running' ? 'bg-blue-50 text-blue-700' :
+          downloadStatus.status === 'completed' ? 'bg-green-50 text-green-700' :
           'bg-red-50 text-red-700'
         }`}>
           <div className="flex items-center gap-3">
-            {taskStatus.status === 'running' && <Loader2 className="w-5 h-5 animate-spin" />}
-            {taskStatus.status === 'completed' && <Check className="w-5 h-5" />}
-            {taskStatus.status === 'error' && <AlertCircle className="w-5 h-5" />}
-            <span className="flex-1">{taskStatus.message || taskStatus.error || 'Zakończono'}</span>
-            {taskStatus.progress !== undefined && taskStatus.total !== undefined && taskStatus.status === 'running' && (
-              <span className="text-sm font-medium">{taskStatus.progress}%</span>
+            {downloadStatus.status === 'running' && <Loader2 className="w-5 h-5 animate-spin" />}
+            {downloadStatus.status === 'completed' && <Check className="w-5 h-5" />}
+            {downloadStatus.status === 'error' && <AlertCircle className="w-5 h-5" />}
+            <span className="flex-1">{downloadStatus.message || downloadStatus.error || 'Zakończono'}</span>
+            {downloadStatus.progress !== undefined && downloadStatus.total !== undefined && downloadStatus.status === 'running' && (
+              <span className="text-sm font-medium">{downloadStatus.progress}%</span>
             )}
           </div>
-          {taskStatus.progress !== undefined && taskStatus.total !== undefined && taskStatus.status === 'running' && (
+          {downloadStatus.progress !== undefined && downloadStatus.total !== undefined && downloadStatus.status === 'running' && (
             <div className="mt-2 w-full bg-blue-200 rounded-full h-2.5">
               <div
                 className="bg-blue-600 h-2.5 rounded-full transition-all duration-300"
-                style={{ width: `${taskStatus.progress}%` }}
+                style={{ width: `${downloadStatus.progress}%` }}
               />
             </div>
           )}
-          {taskStatus.stats && (
+          {downloadStatus.stats && (
             <p className="text-sm mt-2">
-              Załadowano: {Object.entries(taskStatus.stats).map(([k, v]) => `${k}: ${(v as number).toLocaleString()}`).join(', ')}
+              Załadowano: {Object.entries(downloadStatus.stats).map(([k, v]) => `${k}: ${(v as number).toLocaleString()}`).join(', ')}
             </p>
           )}
         </div>
@@ -213,10 +189,10 @@ export default function FilesPage() {
                   clearDatabaseMutation.mutate()
                 }
               }}
-              disabled={clearDatabaseMutation.isPending || !!activeTask}
+              disabled={clearDatabaseMutation.isPending || !!downloadTaskId}
               className="px-3 py-1 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700 disabled:opacity-50 flex items-center gap-2"
             >
-              {clearDatabaseMutation.isPending || (activeTask && taskStatus?.message?.includes('Czyszczenie')) ? (
+              {clearDatabaseMutation.isPending || (downloadTaskId && downloadStatus?.message?.includes('Czyszczenie')) ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <Trash2 className="w-4 h-4" />
@@ -431,16 +407,35 @@ export default function FilesPage() {
             <Layers className="w-5 h-5 text-green-600" />
             Pobrane pliki
           </h2>
-          {selectedFiles.length > 0 && (
-            <button
-              onClick={() => mergeMutation.mutate(selectedFiles)}
-              disabled={mergeMutation.isPending}
-              className="px-4 py-2 bg-green-600 text-white text-sm rounded-lg hover:bg-green-700 disabled:opacity-50 flex items-center gap-2"
-            >
-              <Layers className="w-4 h-4" />
-              Połącz wybrane ({selectedFiles.length})
-            </button>
-          )}
+          <div className="flex items-center gap-3">
+            {localFiles && localFiles.length > 0 && (
+              <label className="flex items-center gap-2 cursor-pointer text-sm text-gray-600 hover:text-gray-800">
+                <input
+                  type="checkbox"
+                  checked={localFiles.length > 0 && selectedFiles.length === localFiles.length}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      setSelectedFiles(localFiles.map(f => f.filename))
+                    } else {
+                      setSelectedFiles([])
+                    }
+                  }}
+                  className="w-4 h-4 text-blue-600 rounded"
+                />
+                Zaznacz wszystkie
+              </label>
+            )}
+            {selectedFiles.length > 0 && (
+              <button
+                onClick={() => mergeMutation.mutate(selectedFiles)}
+                disabled={mergeMutation.isPending}
+                className="px-4 py-2 bg-green-600 text-white text-sm rounded-lg hover:bg-green-700 disabled:opacity-50 flex items-center gap-2"
+              >
+                <Layers className="w-4 h-4" />
+                Połącz wybrane ({selectedFiles.length})
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="space-y-2">
@@ -537,6 +532,15 @@ export default function FilesPage() {
                   title="Dodaj jako nowy dataset do porównania"
                 >
                   Dodaj dataset
+                </button>
+                <button
+                  onClick={() => uploadToSftpMutation.mutate(file.filename)}
+                  disabled={uploadToSftpMutation.isPending || !!downloadTaskId}
+                  className="px-3 py-1 bg-orange-600 text-white text-sm rounded-lg hover:bg-orange-700 disabled:opacity-50 flex items-center gap-1"
+                  title="Wyślij na serwer SFTP (z ustawień)"
+                >
+                  <Send className="w-3 h-3" />
+                  FTP
                 </button>
                 <button
                   onClick={() => {

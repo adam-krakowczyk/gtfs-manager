@@ -185,9 +185,17 @@ MSSQL_DATABASE = "agc_restore"
 
 
 def get_sftp_config() -> dict:
-    """Pobiera konfigurację SFTP z pliku ustawień"""
-    from .downloader import get_sftp_config as get_base_config
-    return get_base_config()
+    """Pobiera konfigurację SFTP dla AGC z pliku ustawień"""
+    from .downloader import SETTINGS_FILE
+    if SETTINGS_FILE.exists():
+        with open(SETTINGS_FILE, 'r') as f:
+            settings = json.load(f)
+            config = settings.get("sftp_agc", {})
+            # Domyślna ścieżka dla AGC
+            if not config.get("path") or config.get("path") == "/":
+                config["path"] = AGC_SFTP_PATH
+            return config
+    return {"path": AGC_SFTP_PATH}
 
 
 class AgcBackupManager:
@@ -209,7 +217,8 @@ class AgcBackupManager:
             transport.connect(username=config.get("username", ""), password=config.get("password", ""))
             sftp = paramiko.SFTPClient.from_transport(transport)
 
-            file_list = sftp.listdir_attr(AGC_SFTP_PATH)
+            sftp_path = config.get("path", AGC_SFTP_PATH)
+            file_list = sftp.listdir_attr(sftp_path)
 
             for file_attr in file_list:
                 filename = file_attr.filename
@@ -256,7 +265,8 @@ class AgcBackupManager:
             transport.connect(username=config.get("username", ""), password=config.get("password", ""))
             sftp = paramiko.SFTPClient.from_transport(transport)
 
-            remote_path = f"{AGC_SFTP_PATH}/{filename}"
+            sftp_path = config.get("path", AGC_SFTP_PATH)
+            remote_path = f"{sftp_path}/{filename}"
 
             # Pobierz rozmiar pliku
             file_stat = sftp.stat(remote_path)

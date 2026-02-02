@@ -23,7 +23,8 @@ function App() {
   const { data: datasets } = useQuery({
     queryKey: ['datasets'],
     queryFn: () => gtfsApi.getDatasets().then(r => r.data.datasets),
-    refetchInterval: 10000,
+    staleTime: 30000, // 30 sekund - dane są świeże przez ten czas
+    refetchInterval: 60000, // Odświeżaj co minutę zamiast co 10 sekund
     refetchOnWindowFocus: true
   })
 
@@ -35,7 +36,7 @@ function App() {
     }`
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-gray-50 flex flex-col">
       {/* Header */}
       <header className="bg-white shadow-sm border-b">
         <div className="max-w-7xl mx-auto px-4 py-4">
@@ -65,7 +66,7 @@ function App() {
         </div>
       </header>
 
-      <div className="max-w-7xl mx-auto px-4 py-6">
+      <div className="max-w-7xl mx-auto px-4 py-6 flex-1">
         <div className="flex gap-6">
           {/* Sidebar */}
           <nav className="w-64 flex-shrink-0">
@@ -172,6 +173,11 @@ function App() {
           </main>
         </div>
       </div>
+
+      {/* Footer */}
+      <footer className="text-center text-gray-400 text-sm py-4 border-t border-gray-200 bg-white mt-auto">
+        GTFS Manager v1.0 — Autor: Adam Krakowczyk
+      </footer>
     </div>
   )
 }

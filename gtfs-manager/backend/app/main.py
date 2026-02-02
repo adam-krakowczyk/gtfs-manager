@@ -66,6 +66,17 @@ class SftpConfig(BaseModel):
     days_limit: int = 30  # Liczba dni wstecz do sprawdzania plików
 
 
+class SftpOutputConfig(BaseModel):
+    host: str = ""
+    port: int = 22
+    username: str = ""
+    password: str = ""
+    path: str = "/gtfs/output"
+    enabled: bool = False
+    upload_merged: bool = True  # Czy uploadować pliki ze scalania GTFS
+    upload_agc: bool = True  # Czy uploadować pliki z konwersji AGC
+
+
 # Ścieżka do pliku konfiguracji
 SETTINGS_FILE = Path(os.getenv("DATA_DIR", "/app/data")) / "settings.json"
 
@@ -1217,6 +1228,495 @@ async def test_sftp_connection(config: SftpConfig):
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Błąd połączenia: {str(e)}")
+
+
+# ============ ENDPOINTS: USTAWIENIA SFTP AGC ============
+
+@app.get("/api/settings/sftp-agc")
+async def get_sftp_agc_settings():
+    """Pobiera konfigurację SFTP dla backupów AGC"""
+    settings = load_settings()
+    sftp_config = settings.get("sftp_agc", SftpConfig().model_dump())
+    # Domyślna ścieżka dla AGC
+    if not sftp_config.get("path") or sftp_config.get("path") == "/":
+        sftp_config["path"] = "/agc/BAK"
+    # Nie zwracaj hasła w pełnej formie
+    if sftp_config.get("password"):
+        sftp_config["password_set"] = True
+        sftp_config["password"] = ""
+    else:
+        sftp_config["password_set"] = False
+    return sftp_config
+
+
+@app.post("/api/settings/sftp-agc")
+async def save_sftp_agc_settings(config: SftpConfig):
+    """Zapisuje konfigurację SFTP dla backupów AGC"""
+    settings = load_settings()
+
+    # Jeśli hasło jest puste, zachowaj stare
+    if not config.password and settings.get("sftp_agc", {}).get("password"):
+        config.password = settings["sftp_agc"]["password"]
+
+    settings["sftp_agc"] = config.model_dump()
+    save_settings(settings)
+
+    return {"message": "Konfiguracja SFTP AGC zapisana"}
+
+
+@app.post("/api/settings/sftp-agc/test")
+async def test_sftp_agc_connection(config: SftpConfig):
+    """Testuje połączenie SFTP dla AGC"""
+    import paramiko
+
+    # Jeśli hasło jest puste, użyj zapisanego
+    if not config.password:
+        settings = load_settings()
+        config.password = settings.get("sftp_agc", {}).get("password", "")
+
+    if not config.host:
+        raise HTTPException(status_code=400, detail="Host nie może być pusty")
+
+    try:
+        transport = paramiko.Transport((config.host, config.port))
+        transport.connect(username=config.username, password=config.password)
+        sftp = paramiko.SFTPClient.from_transport(transport)
+
+        # Spróbuj wylistować pliki BAK
+        files = sftp.listdir(config.path)
+        bak_files = [f for f in files if f.endswith('.tar.gz') and 'cbunicode' in f.lower()]
+
+        sftp.close()
+        transport.close()
+
+        return {
+            "success": True,
+            "message": f"Połączenie udane. Znaleziono {len(bak_files)} plików BAK.",
+            "files_count": len(bak_files)
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Błąd połączenia: {str(e)}")
+
+
+# ============ ENDPOINTS: SFTP OUTPUT (upload wyników) ============
+
+@app.get("/api/settings/sftp-output")
+async def get_sftp_output_settings():
+    """Pobiera konfigurację SFTP dla uploadowania plików wynikowych"""
+    settings = load_settings()
+    sftp_config = settings.get("sftp_output", SftpOutputConfig().model_dump())
+    if sftp_config.get("password"):
+        sftp_config["password_set"] = True
+        sftp_config["password"] = ""
+    else:
+        sftp_config["password_set"] = False
+    return sftp_config
+
+
+@app.post("/api/settings/sftp-output")
+async def save_sftp_output_settings(config: SftpOutputConfig):
+    """Zapisuje konfigurację SFTP dla uploadowania plików wynikowych"""
+    settings = load_settings()
+
+    # Jeśli hasło jest puste, zachowaj stare
+    if not config.password and "sftp_output" in settings:
+        config.password = settings["sftp_output"].get("password", "")
+
+    settings["sftp_output"] = config.model_dump()
+    save_settings(settings)
+    return {"message": "Konfiguracja zapisana"}
+
+
+@app.post("/api/settings/sftp-output/test")
+async def test_sftp_output_connection(config: SftpOutputConfig):
+    """Testuje połączenie SFTP dla uploadowania plików"""
+    import paramiko
+
+    # Jeśli hasło jest puste, użyj zapisanego
+    if not config.password:
+        settings = load_settings()
+        config.password = settings.get("sftp_output", {}).get("password", "")
+
+    if not config.host:
+        raise HTTPException(status_code=400, detail="Host nie może być pusty")
+
+    try:
+        transport = paramiko.Transport((config.host, config.port))
+        transport.connect(username=config.username, password=config.password)
+        sftp = paramiko.SFTPClient.from_transport(transport)
+
+        # Sprawdź czy ścieżka istnieje, jeśli nie - spróbuj utworzyć
+        try:
+            sftp.stat(config.path)
+            path_exists = True
+        except FileNotFoundError:
+            path_exists = False
+            # Próba utworzenia katalogu
+            try:
+                sftp.mkdir(config.path)
+                path_exists = True
+            except:
+                pass
+
+        sftp.close()
+        transport.close()
+
+        if path_exists:
+            return {
+                "success": True,
+                "message": f"Połączenie udane. Ścieżka {config.path} jest dostępna."
+            }
+        else:
+            return {
+                "success": True,
+                "message": f"Połączenie udane, ale ścieżka {config.path} nie istnieje i nie udało się jej utworzyć."
+            }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Błąd połączenia: {str(e)}")
+
+
+@app.post("/api/files/upload-sftp")
+async def upload_file_to_sftp(filename: str, file_type: str = "merged", background_tasks: BackgroundTasks = None):
+    """
+    Uploaduje plik na serwer SFTP output.
+    file_type: 'merged' lub 'agc'
+    """
+    import paramiko
+
+    settings = load_settings()
+    sftp_config = settings.get("sftp_output", {})
+
+    if not sftp_config.get("enabled"):
+        raise HTTPException(status_code=400, detail="SFTP output nie jest włączony w ustawieniach")
+
+    if not sftp_config.get("host"):
+        raise HTTPException(status_code=400, detail="Brak konfiguracji SFTP output")
+
+    # Sprawdź uprawnienia do typu pliku
+    if file_type == "merged" and not sftp_config.get("upload_merged", True):
+        raise HTTPException(status_code=400, detail="Upload plików merged jest wyłączony w ustawieniach")
+    if file_type == "agc" and not sftp_config.get("upload_agc", True):
+        raise HTTPException(status_code=400, detail="Upload plików AGC jest wyłączony w ustawieniach")
+
+    # Znajdź plik
+    if file_type == "merged":
+        file_path = MERGED_DIR / filename
+    else:
+        file_path = MERGED_DIR / filename  # AGC też trafia do merged
+
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail=f"Plik {filename} nie istnieje")
+
+    task_id = f"upload_sftp_{datetime.now().timestamp()}"
+    task_status[task_id] = {
+        "status": "running",
+        "progress": 0,
+        "message": f"Rozpoczynanie uploadu {filename}..."
+    }
+
+    def upload_task():
+        try:
+            task_status[task_id]["message"] = "Łączenie z serwerem SFTP..."
+            task_status[task_id]["progress"] = 10
+
+            transport = paramiko.Transport((sftp_config["host"], sftp_config.get("port", 22)))
+            transport.connect(username=sftp_config["username"], password=sftp_config["password"])
+            sftp = paramiko.SFTPClient.from_transport(transport)
+
+            # Upewnij się, że ścieżka docelowa istnieje
+            remote_path = sftp_config.get("path", "/")
+            try:
+                sftp.stat(remote_path)
+            except FileNotFoundError:
+                # Spróbuj utworzyć katalog
+                try:
+                    sftp.mkdir(remote_path)
+                except:
+                    pass
+
+            task_status[task_id]["message"] = f"Wysyłanie {filename}..."
+            task_status[task_id]["progress"] = 20
+
+            remote_file = f"{remote_path.rstrip('/')}/{filename}"
+            file_size = file_path.stat().st_size
+
+            # Upload z callbackiem postępu
+            def progress_callback(transferred, total):
+                percent = int(20 + (transferred / total) * 75)
+                task_status[task_id]["progress"] = percent
+                task_status[task_id]["message"] = f"Wysyłanie {filename}... {transferred // 1024 // 1024}MB / {total // 1024 // 1024}MB"
+
+            sftp.put(str(file_path), remote_file, callback=progress_callback)
+
+            sftp.close()
+            transport.close()
+
+            task_status[task_id]["status"] = "completed"
+            task_status[task_id]["progress"] = 100
+            task_status[task_id]["message"] = f"Plik {filename} wysłany pomyślnie na {sftp_config['host']}"
+
+        except Exception as e:
+            task_status[task_id]["status"] = "error"
+            task_status[task_id]["error"] = str(e)
+
+    background_tasks.add_task(upload_task)
+    return {"task_id": task_id, "message": f"Rozpoczęto upload {filename}"}
+
+
+# ============ ENDPOINTS: HASŁO DO USTAWIEŃ ============
+
+import hashlib
+import secrets
+
+def hash_password(password: str, salt: str = None) -> tuple[str, str]:
+    """Hashuje hasło z solą. Zwraca (hash, salt)"""
+    if salt is None:
+        salt = secrets.token_hex(16)
+    password_hash = hashlib.sha256((password + salt).encode()).hexdigest()
+    return password_hash, salt
+
+def verify_password(password: str, stored_hash: str, salt: str) -> bool:
+    """Weryfikuje hasło"""
+    password_hash, _ = hash_password(password, salt)
+    return password_hash == stored_hash
+
+@app.get("/api/settings/auth/status")
+async def get_settings_auth_status():
+    """Sprawdza czy hasło do ustawień jest ustawione"""
+    settings = load_settings()
+    has_password = bool(settings.get("settings_password_hash"))
+    return {"has_password": has_password}
+
+@app.post("/api/settings/auth/verify")
+async def verify_settings_password(password: str = Query(...)):
+    """Weryfikuje hasło do ustawień"""
+    settings = load_settings()
+    stored_hash = settings.get("settings_password_hash")
+    salt = settings.get("settings_password_salt")
+
+    if not stored_hash or not salt:
+        # Brak hasła - dostęp otwarty
+        return {"valid": True}
+
+    if verify_password(password, stored_hash, salt):
+        return {"valid": True}
+    else:
+        raise HTTPException(status_code=401, detail="Nieprawidłowe hasło")
+
+@app.post("/api/settings/auth/set-password")
+async def set_settings_password(
+    new_password: str = Query(..., min_length=4),
+    current_password: str = Query(None)
+):
+    """Ustawia lub zmienia hasło do ustawień"""
+    settings = load_settings()
+    stored_hash = settings.get("settings_password_hash")
+    salt = settings.get("settings_password_salt")
+
+    # Jeśli hasło już istnieje, wymagaj podania obecnego
+    if stored_hash and salt:
+        if not current_password:
+            raise HTTPException(status_code=400, detail="Wymagane obecne hasło")
+        if not verify_password(current_password, stored_hash, salt):
+            raise HTTPException(status_code=401, detail="Nieprawidłowe obecne hasło")
+
+    # Ustaw nowe hasło
+    new_hash, new_salt = hash_password(new_password)
+    settings["settings_password_hash"] = new_hash
+    settings["settings_password_salt"] = new_salt
+    save_settings(settings)
+
+    return {"message": "Hasło zostało ustawione"}
+
+@app.post("/api/settings/auth/remove-password")
+async def remove_settings_password(current_password: str = Query(...)):
+    """Usuwa hasło do ustawień"""
+    settings = load_settings()
+    stored_hash = settings.get("settings_password_hash")
+    salt = settings.get("settings_password_salt")
+
+    if not stored_hash or not salt:
+        raise HTTPException(status_code=400, detail="Hasło nie jest ustawione")
+
+    if not verify_password(current_password, stored_hash, salt):
+        raise HTTPException(status_code=401, detail="Nieprawidłowe hasło")
+
+    # Usuń hasło
+    settings.pop("settings_password_hash", None)
+    settings.pop("settings_password_salt", None)
+    save_settings(settings)
+
+    return {"message": "Hasło zostało usunięte"}
+
+
+# ============ ENDPOINTS: EKSPORT/IMPORT USTAWIEŃ ============
+
+from cryptography.fernet import Fernet
+from fastapi import UploadFile, File
+from fastapi.responses import StreamingResponse
+import zipfile
+import io
+import base64
+
+def get_encryption_key(password: str) -> bytes:
+    """Generuje klucz szyfrowania z hasła"""
+    # Używamy SHA256 do wygenerowania 32-bajtowego klucza, potem base64
+    key = hashlib.sha256(password.encode()).digest()
+    return base64.urlsafe_b64encode(key)
+
+def encrypt_password(password: str, encryption_key: bytes) -> str:
+    """Szyfruje hasło"""
+    if not password:
+        return ""
+    fernet = Fernet(encryption_key)
+    return fernet.encrypt(password.encode()).decode()
+
+def decrypt_password(encrypted: str, encryption_key: bytes) -> str:
+    """Deszyfruje hasło"""
+    if not encrypted:
+        return ""
+    try:
+        fernet = Fernet(encryption_key)
+        return fernet.decrypt(encrypted.encode()).decode()
+    except:
+        return ""
+
+# Ścieżki do plików konfiguracji AGC
+AGC_CONFIG_DIR = Path(os.getenv("DATA_DIR", "/app/data")) / "agc_config"
+GTFS_INI_PATH = AGC_CONFIG_DIR / "gtfs.ini"
+GTFS_CONFIG_XML_PATH = AGC_CONFIG_DIR / "gtfs_config.xml"
+
+@app.get("/api/settings/export")
+async def export_settings(encryption_password: str = Query(..., min_length=8, description="Hasło do szyfrowania (min 8 znaków)")):
+    """Eksportuje ustawienia jako plik ZIP z zaszyfrowanymi hasłami"""
+    encryption_key = get_encryption_key(encryption_password)
+
+    # Załaduj ustawienia
+    settings = load_settings()
+
+    # Zaszyfruj hasła w ustawieniach SFTP
+    export_settings = {}
+
+    for key in ['sftp', 'sftp_agc', 'sftp_output']:
+        if key in settings:
+            config = settings[key].copy()
+            if config.get('password'):
+                config['password'] = encrypt_password(config['password'], encryption_key)
+                config['password_encrypted'] = True
+            export_settings[key] = config
+
+    # Utwórz ZIP w pamięci
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+        # Dodaj settings.json
+        zf.writestr('settings.json', json.dumps(export_settings, indent=2))
+
+        # Dodaj gtfs.ini jeśli istnieje
+        if GTFS_INI_PATH.exists():
+            zf.write(GTFS_INI_PATH, 'gtfs.ini')
+
+        # Dodaj gtfs_config.xml jeśli istnieje
+        if GTFS_CONFIG_XML_PATH.exists():
+            zf.write(GTFS_CONFIG_XML_PATH, 'gtfs_config.xml')
+
+        # Dodaj metadane
+        metadata = {
+            "exported_at": datetime.now().isoformat(),
+            "version": "1.0",
+            "files": ["settings.json"]
+        }
+        if GTFS_INI_PATH.exists():
+            metadata["files"].append("gtfs.ini")
+        if GTFS_CONFIG_XML_PATH.exists():
+            metadata["files"].append("gtfs_config.xml")
+        zf.writestr('metadata.json', json.dumps(metadata, indent=2))
+
+    zip_buffer.seek(0)
+
+    filename = f"gtfs_settings_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+
+    return StreamingResponse(
+        zip_buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+
+@app.post("/api/settings/import")
+async def import_settings(
+    file: UploadFile = File(...),
+    encryption_password: str = Query(..., min_length=8, description="Hasło do odszyfrowania")
+):
+    """Importuje ustawienia z pliku ZIP"""
+    encryption_key = get_encryption_key(encryption_password)
+
+    # Sprawdź typ pliku
+    if not file.filename.endswith('.zip'):
+        raise HTTPException(status_code=400, detail="Plik musi być archiwum ZIP")
+
+    try:
+        content = await file.read()
+        zip_buffer = io.BytesIO(content)
+
+        with zipfile.ZipFile(zip_buffer, 'r') as zf:
+            # Sprawdź czy zawiera settings.json
+            if 'settings.json' not in zf.namelist():
+                raise HTTPException(status_code=400, detail="Archiwum nie zawiera pliku settings.json")
+
+            # Wczytaj settings.json
+            imported_settings = json.loads(zf.read('settings.json').decode('utf-8'))
+
+            # Odszyfruj hasła
+            for key in ['sftp', 'sftp_agc', 'sftp_output']:
+                if key in imported_settings:
+                    config = imported_settings[key]
+                    if config.get('password_encrypted') and config.get('password'):
+                        decrypted = decrypt_password(config['password'], encryption_key)
+                        if not decrypted and config['password']:
+                            raise HTTPException(status_code=400, detail="Nieprawidłowe hasło szyfrowania - nie można odszyfrować ustawień")
+                        config['password'] = decrypted
+                        del config['password_encrypted']
+
+            # Załaduj istniejące ustawienia i zaktualizuj
+            current_settings = load_settings()
+            for key in ['sftp', 'sftp_agc', 'sftp_output']:
+                if key in imported_settings:
+                    current_settings[key] = imported_settings[key]
+
+            save_settings(current_settings)
+
+            # Wyodrębnij pliki konfiguracji
+            AGC_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+
+            extracted_files = ['settings.json']
+
+            if 'gtfs.ini' in zf.namelist():
+                zf.extract('gtfs.ini', AGC_CONFIG_DIR)
+                # Przenieś plik do właściwej lokalizacji
+                extracted_path = AGC_CONFIG_DIR / 'gtfs.ini'
+                if extracted_path.exists():
+                    extracted_files.append('gtfs.ini')
+
+            if 'gtfs_config.xml' in zf.namelist():
+                zf.extract('gtfs_config.xml', AGC_CONFIG_DIR)
+                extracted_path = AGC_CONFIG_DIR / 'gtfs_config.xml'
+                if extracted_path.exists():
+                    extracted_files.append('gtfs_config.xml')
+
+            return {
+                "success": True,
+                "message": f"Zaimportowano ustawienia",
+                "imported_files": extracted_files
+            }
+
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy plik ZIP")
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy format pliku settings.json")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Błąd importu: {str(e)}")
 
 
 # ============ ENDPOINTS: LOGI ============

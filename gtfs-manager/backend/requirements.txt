@@ -13,3 +13,4 @@ python-dotenv==1.0.0
 lxml==5.1.0
 paramiko==3.4.0
 pymssql==2.2.11
+cryptography==42.0.0

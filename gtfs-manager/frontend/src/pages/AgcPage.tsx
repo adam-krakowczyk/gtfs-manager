@@ -5,17 +5,17 @@ import {
   Calendar, Clock, Play, History, ChevronDown, ChevronUp, Settings, XCircle, StopCircle,
   RefreshCw, Trash2, FileText, Link
 } from 'lucide-react'
-import { agcApi, AgcBackup, AgcTask, AgcScheduleConfig, LocalAgcBackup, AgcGtfsConfig, filesApi } from '../services/api'
+import { agcApi, AgcBackup, AgcTask, AgcScheduleConfig, LocalAgcBackup, AgcGtfsConfig } from '../services/api'
+import { useTaskContext } from '../contexts/TaskContext'
 
 export default function AgcPage() {
   const queryClient = useQueryClient()
+  const { agcTaskId, setAgcTaskId, agcTask, agcDownloadTaskId, setAgcDownloadTaskId, agcDownloadStatus } = useTaskContext()
   const [selectedBackup, setSelectedBackup] = useState<string | null>(null)
   const [daysAhead, setDaysAhead] = useState(14)
   const [showHistory, setShowHistory] = useState(false)
   const [showSchedule, setShowSchedule] = useState(false)
   const [showConfig, setShowConfig] = useState(false)
-  const [pollingTaskId, setPollingTaskId] = useState<string | null>(null)
-  const [downloadTaskId, setDownloadTaskId] = useState<string | null>(null)
 
   // Pobierz status SQL Server
   const { data: mssqlStatus, isLoading: statusLoading } = useQuery({
@@ -36,21 +36,6 @@ export default function AgcPage() {
     queryKey: ['agcLocalBackups'],
     queryFn: () => agcApi.getLocalBackups().then(r => r.data),
     enabled: mssqlStatus?.status === 'connected'
-  })
-
-  // Status pobierania
-  const { data: downloadStatus } = useQuery({
-    queryKey: ['downloadStatus', downloadTaskId],
-    queryFn: () => filesApi.getTaskStatus(downloadTaskId!).then(r => r.data),
-    enabled: !!downloadTaskId,
-    refetchInterval: downloadTaskId ? 1000 : false
-  })
-
-  // Pobierz aktualnie działające zadanie
-  const { data: runningTaskData, refetch: refetchRunning } = useQuery({
-    queryKey: ['agcRunningTask'],
-    queryFn: () => agcApi.getRunningTask().then(r => r.data),
-    refetchInterval: pollingTaskId ? 1000 : 5000
   })
 
   // Pobierz historię zadań
@@ -79,8 +64,7 @@ export default function AgcPage() {
     mutationFn: ({ filename, days }: { filename: string; days: number }) =>
       agcApi.convert(filename, days),
     onSuccess: (response) => {
-      setPollingTaskId(response.data.task_id)
-      refetchRunning()
+      setAgcTaskId(response.data.task_id)
     }
   })
 
@@ -88,7 +72,7 @@ export default function AgcPage() {
   const downloadMutation = useMutation({
     mutationFn: (filename: string) => agcApi.downloadBackup(filename),
     onSuccess: (response) => {
-      setDownloadTaskId(response.data.task_id)
+      setAgcDownloadTaskId(response.data.task_id)
     }
   })
 
@@ -104,9 +88,8 @@ export default function AgcPage() {
   const cancelMutation = useMutation({
     mutationFn: (taskId: string) => agcApi.cancelTask(taskId),
     onSuccess: () => {
-      setPollingTaskId(null)
-      refetchRunning()
-      refetchTasks()
+      setAgcTaskId(null)
+      queryClient.invalidateQueries({ queryKey: ['agcTasks'] })
     }
   })
 
@@ -118,34 +101,14 @@ export default function AgcPage() {
     }
   })
 
-  // Aktywne zadanie (z pollingu lub bazy)
-  const activeTask = runningTaskData?.task
-
-  // Zakończ polling gdy zadanie się skończy
-  useEffect(() => {
-    if (activeTask && (activeTask.status === 'completed' || activeTask.status === 'error' || activeTask.status === 'cancelled')) {
-      setPollingTaskId(null)
-      refetchTasks()
-      // Odśwież dane datasetów w całej aplikacji
-      queryClient.invalidateQueries({ queryKey: ['datasets'] })
-      queryClient.invalidateQueries({ queryKey: ['feedInfo'] })
-      queryClient.invalidateQueries({ queryKey: ['stats'] })
-    }
-  }, [activeTask?.status, refetchTasks, queryClient])
+  // Aktywne zadanie (z kontekstu)
+  const activeTask = agcTask
 
   const handleCancel = () => {
     if (activeTask) {
       cancelMutation.mutate(activeTask.task_id)
     }
   }
-
-  // Zakończ polling pobierania gdy się skończy
-  useEffect(() => {
-    if (downloadStatus && (downloadStatus.status === 'completed' || downloadStatus.status === 'error')) {
-      setDownloadTaskId(null)
-      refetchLocalBackups()
-    }
-  }, [downloadStatus?.status, refetchLocalBackups])
 
   // Sprawdź czy backup jest pobrany lokalnie
   const isLocalBackup = (filename: string) => {
@@ -355,7 +318,7 @@ export default function AgcPage() {
       )}
 
       {/* Status pobierania */}
-      {downloadTaskId && downloadStatus && (
+      {agcDownloadTaskId && agcDownloadStatus && (
         <div className="bg-white rounded-xl shadow-sm p-6 border-l-4 border-purple-500">
           <h2 className="text-lg font-semibold flex items-center gap-2 mb-4">
             <Download className="w-5 h-5 text-purple-600 animate-pulse" />
@@ -363,13 +326,13 @@ export default function AgcPage() {
           </h2>
           <div className="space-y-2">
             <div className="flex items-center justify-between text-sm">
-              <span className="text-gray-600">{downloadStatus.message || 'Pobieranie...'}</span>
-              <span className="font-medium">{downloadStatus.progress || 0}%</span>
+              <span className="text-gray-600">{agcDownloadStatus.message || 'Pobieranie...'}</span>
+              <span className="font-medium">{agcDownloadStatus.progress || 0}%</span>
             </div>
             <div className="w-full bg-gray-200 rounded-full h-3">
               <div
                 className="bg-purple-600 h-3 rounded-full transition-all duration-300"
-                style={{ width: `${downloadStatus.progress || 0}%` }}
+                style={{ width: `${agcDownloadStatus.progress || 0}%` }}
               />
             </div>
           </div>
@@ -472,7 +435,7 @@ export default function AgcPage() {
                                 e.stopPropagation()
                                 handleDownloadBackup(backup.filename)
                               }}
-                              disabled={!!downloadTaskId}
+                              disabled={!!agcDownloadTaskId}
                               className="p-1.5 text-purple-600 hover:bg-purple-50 rounded disabled:opacity-50"
                               title="Pobierz backup lokalnie"
                             >
