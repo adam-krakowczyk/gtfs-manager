@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: gtfs-db
+    restart: always
+    environment:
+      POSTGRES_USER: ${DB_USER:-gtfs}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-gtfs_secure_password}
+      POSTGRES_DB: ${DB_NAME:-gtfs}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-gtfs} -d ${DB_NAME:-gtfs}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gtfs-network
+
+  backend:
+    image: gtfs-manager-backend:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: gtfs-backend
+    restart: always
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${DB_USER:-gtfs}:${DB_PASSWORD:-gtfs_secure_password}@db:5432/${DB_NAME:-gtfs}
+      DATA_DIR: /app/data
+      AGC_DB_SERVER: ${AGC_DB_SERVER:-}
+      AGC_DB_NAME: ${AGC_DB_NAME:-}
+      AGC_DB_USER: ${AGC_DB_USER:-}
+      AGC_DB_PASSWORD: ${AGC_DB_PASSWORD:-}
+    volumes:
+      - gtfs_data:/app/data
+      - ./config:/app/config:ro
+    networks:
+      - gtfs-network
+
+  frontend:
+    image: gtfs-manager-frontend:latest
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: gtfs-frontend
+    restart: always
+    depends_on:
+      - backend
+    ports:
+      - "${APP_PORT:-3000}:80"
+    networks:
+      - gtfs-network
+
+volumes:
+  postgres_data:
+    name: gtfs_postgres_data
+  gtfs_data:
+    name: gtfs_app_data
+
+networks:
+  gtfs-network:
+    name: gtfs-network
+    driver: bridge

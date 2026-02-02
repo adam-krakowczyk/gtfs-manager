@@ -137,13 +137,12 @@ class GtfsMerger:
         # Zawsze twórz plik calendar_dates.txt, nawet pusty (z nagłówkami)
         self._write_csv_with_headers(output_dir / 'calendar_dates.txt', calendar_dates_headers, all_calendar_dates)
 
-        # 2. Łączenie trips.txt z zachowaniem trip_id dla identycznych tripów
+        # 2. Łączenie trips.txt z prefiksami dla uniknięcia duplikatów
         all_trips = []
         headers = []
-        # Mapowanie: oryginalny trip_id -> przydzielony trip_id (dla zachowania stabilności)
-        # Klucz: oryginalny trip_id (bez prefiksu)
-        # Wartość: przydzielony trip_id
-        stable_trip_ids: Dict[str, str] = {}
+        # Mapowanie: (prefix, oryginalny trip_id) -> nowy trip_id
+        # Używamy prefiksów dla trip_id żeby uniknąć kolizji między pakietami
+        seen_trips: set = set()
 
         for prefix, dir_path in zip(prefixes, extracted_dirs):
             h, rows = self.read_csv(dir_path / 'trips.txt')
@@ -153,14 +152,13 @@ class GtfsMerger:
                 old_trip_id = row['trip_id']
                 old_service_id = row['service_id']
 
-                # Sprawdź czy ten trip_id już był przydzielony (z wcześniejszej paczki)
-                if old_trip_id in stable_trip_ids:
-                    # Użyj istniejącego trip_id (z pierwszej paczki gdzie wystąpił)
-                    new_trip_id = stable_trip_ids[old_trip_id]
-                else:
-                    # Pierwszy raz widzimy ten trip - użyj oryginalnego ID (bez prefiksu)
-                    new_trip_id = old_trip_id
-                    stable_trip_ids[old_trip_id] = new_trip_id
+                # Dodaj prefix do trip_id żeby uniknąć duplikatów między pakietami
+                new_trip_id = f"{prefix}_{old_trip_id}"
+
+                # Sprawdź czy ten trip już nie został dodany (deduplikacja w ramach paczki)
+                if new_trip_id in seen_trips:
+                    continue
+                seen_trips.add(new_trip_id)
 
                 row['trip_id'] = new_trip_id
                 row['service_id'] = f"{prefix}_{old_service_id}"

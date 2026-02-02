@@ -68,6 +68,15 @@ class GtfsLoader:
             # Usuń poprzedni główny dataset
             self._delete_primary_dataset()
 
+        # Sprawdź czy dataset o tej nazwie już istnieje
+        existing_dataset = self.db.query(Dataset).filter(Dataset.name == dataset_name).first()
+        if existing_dataset:
+            # Usuń istniejący dataset o tej samej nazwie (wraz z danymi przez CASCADE)
+            print(f"[LOADER] Dataset '{dataset_name}' już istnieje (id={existing_dataset.id}), usuwam...")
+            self._report_progress(2, 100, f"Usuwanie istniejącego datasetu '{dataset_name}'...")
+            self.db.query(Dataset).filter(Dataset.id == existing_dataset.id).delete()
+            self.db.commit()
+
         # Sprawdź czy są jakiekolwiek datasety - jeśli nie, ustaw jako główny
         existing_datasets = self.db.query(Dataset).count()
         should_be_primary = replace_primary or (existing_datasets == 0)

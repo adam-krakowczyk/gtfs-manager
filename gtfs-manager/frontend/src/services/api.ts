@@ -311,6 +311,8 @@ export const gtfsApi = {
   getFeedInfo: () => api.get<FeedInfo | null>('/feed-info'),
   getStats: () => api.get<Stats>('/stats'),
   getDatasets: () => api.get<{ datasets: Dataset[] }>('/datasets'),
+  recalculateStats: () => api.post<{ message: string; updated: any[] }>('/datasets/recalculate-stats'),
+  removeDuplicates: () => api.delete<{ message: string; removed: any[] }>('/datasets/duplicates'),
   getRoutes: (search?: string) => api.get<Route[]>('/routes', { params: { search, limit: 1500 } }),
   getRoute: (routeId: string) => api.get<Route>(`/routes/${routeId}`),
   getRouteStops: (routeId: string, directionId: number = 0) =>

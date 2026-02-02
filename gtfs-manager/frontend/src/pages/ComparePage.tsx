@@ -3,9 +3,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import {
   GitCompare, Database, Loader2, AlertCircle, Check, X, Minus,
-  ChevronDown, ChevronUp, MapPin, Bus, Clock, FileText, Download, Star, Trash2, Search
+  ChevronDown, ChevronUp, MapPin, Bus, Clock, FileText, Download, Star, Trash2, Search, RefreshCw, Wrench
 } from 'lucide-react'
-import api, { TaskStatus } from '../services/api'
+import api, { TaskStatus, gtfsApi } from '../services/api'
 
 interface Dataset {
   id: number
@@ -341,10 +341,52 @@ export default function ComparePage() {
     <div className="space-y-6">
       {/* Zarządzanie datasetami */}
       <div className="bg-white rounded-xl shadow-sm p-6">
-        <h2 className="text-lg font-semibold flex items-center gap-2 mb-4">
-          <Database className="w-5 h-5 text-indigo-600" />
-          Datasety GTFS
-        </h2>
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <Database className="w-5 h-5 text-indigo-600" />
+            Datasety GTFS
+          </h2>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={async () => {
+                try {
+                  const result = await gtfsApi.recalculateStats()
+                  alert(result.data.message + (result.data.updated.length > 0
+                    ? '\n\nZaktualizowane: ' + result.data.updated.map((u: any) => u.name).join(', ')
+                    : ''))
+                  refetchDatasets()
+                } catch (e: any) {
+                  alert('Błąd: ' + (e?.response?.data?.detail || e.message))
+                }
+              }}
+              className="px-3 py-1 text-sm bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 flex items-center gap-1"
+              title="Przelicz statystyki dla wszystkich datasetów"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Przelicz statystyki
+            </button>
+            <button
+              onClick={async () => {
+                try {
+                  const result = await gtfsApi.removeDuplicates()
+                  alert(result.data.message + (result.data.removed.length > 0
+                    ? '\n\nUsunięte: ' + result.data.removed.map((r: any) => `${r.name} (id=${r.id})`).join(', ')
+                    : ''))
+                  refetchDatasets()
+                  queryClient.invalidateQueries({ queryKey: ['stats'] })
+                  queryClient.invalidateQueries({ queryKey: ['feedInfo'] })
+                } catch (e: any) {
+                  alert('Błąd: ' + (e?.response?.data?.detail || e.message))
+                }
+              }}
+              className="px-3 py-1 text-sm bg-yellow-100 text-yellow-700 rounded-lg hover:bg-yellow-200 flex items-center gap-1"
+              title="Usuń zduplikowane datasety"
+            >
+              <Wrench className="w-4 h-4" />
+              Usuń duplikaty
+            </button>
+          </div>
+        </div>
 
         {/* Pasek postępu usuwania */}
         {deleteStatus && (

@@ -2433,6 +2433,81 @@ async def set_primary_dataset(dataset_id: int, db: Session = Depends(get_db)):
     return {"message": f"Dataset '{dataset.name}' został ustawiony jako główny"}
 
 
+@app.post("/api/datasets/recalculate-stats")
+async def recalculate_dataset_stats(db: Session = Depends(get_db)):
+    """Przelicza statystyki dla wszystkich datasetów"""
+    datasets = db.query(Dataset).all()
+    updated = []
+
+    for dataset in datasets:
+        old_stats = {
+            "routes": dataset.routes_count,
+            "stops": dataset.stops_count,
+            "trips": dataset.trips_count,
+            "stop_times": dataset.stop_times_count
+        }
+
+        # Przelicz statystyki
+        dataset.routes_count = db.query(Route).filter(Route.dataset_id == dataset.id).count()
+        dataset.stops_count = db.query(Stop).filter(Stop.dataset_id == dataset.id).count()
+        dataset.trips_count = db.query(Trip).filter(Trip.dataset_id == dataset.id).count()
+        dataset.stop_times_count = db.query(StopTime).filter(StopTime.dataset_id == dataset.id).count()
+
+        new_stats = {
+            "routes": dataset.routes_count,
+            "stops": dataset.stops_count,
+            "trips": dataset.trips_count,
+            "stop_times": dataset.stop_times_count
+        }
+
+        if old_stats != new_stats:
+            updated.append({
+                "id": dataset.id,
+                "name": dataset.name,
+                "old": old_stats,
+                "new": new_stats
+            })
+
+    db.commit()
+
+    return {
+        "message": f"Przeliczono statystyki dla {len(datasets)} datasetów",
+        "updated": updated
+    }
+
+
+@app.delete("/api/datasets/duplicates")
+async def remove_duplicate_datasets(db: Session = Depends(get_db)):
+    """Usuwa duplikaty datasetów (zostawia najstarszy)"""
+    from sqlalchemy import func
+
+    # Znajdź nazwy z duplikatami
+    duplicates = db.query(Dataset.name, func.count(Dataset.id).label('count'))\
+        .group_by(Dataset.name)\
+        .having(func.count(Dataset.id) > 1)\
+        .all()
+
+    removed = []
+    for name, count in duplicates:
+        # Pobierz wszystkie datasety o tej nazwie, posortowane po ID
+        datasets_with_name = db.query(Dataset)\
+            .filter(Dataset.name == name)\
+            .order_by(Dataset.id)\
+            .all()
+
+        # Usuń wszystkie oprócz pierwszego (najstarszego)
+        for ds in datasets_with_name[1:]:
+            removed.append({"id": ds.id, "name": ds.name})
+            db.delete(ds)
+
+    db.commit()
+
+    return {
+        "message": f"Usunięto {len(removed)} duplikatów",
+        "removed": removed
+    }
+
+
 @app.get("/api/datasets/{dataset_id}/routes")
 async def get_dataset_routes(
     dataset_id: int,
